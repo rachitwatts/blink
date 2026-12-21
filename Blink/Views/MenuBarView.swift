@@ -1,11 +1,24 @@
 #if os(macOS)
 import SwiftUI
+import Combine
+
+// Only the status item needs the live countdown. Observing it in BlinkApp
+// also invalidates the menu scene and can close a highlighted submenu.
+struct MenuBarClock: View {
+    @ObservedObject private var state = AppState.shared
+
+    var body: some View {
+        Text(state.menuBarTitle).monospacedDigit()
+            .accessibilityLabel(MenuBarView.status(state))
+    }
+}
 
 struct MenuBarView: View {
-    @ObservedObject private var state = AppState.shared
+    private let state = AppState.shared
     private let engine = TimerEngine.shared
     @ObservedObject private var settings = Settings.shared
     @State private var today: TodayStats?
+    @State private var menu = MenuBarSnapshot(AppState.shared)
 
     static func status(_ state: AppState) -> String {
         if state.timerState == .workPaused {
@@ -32,21 +45,31 @@ struct MenuBarView: View {
     }
 
     var body: some View {
-        Text(Self.status(state))
+        Text(menu.heading)
+            .onAppear { menu = MenuBarSnapshot(state) }
+            .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { note in
+                guard let root = note.object as? NSMenu, root.supermenu == nil else { return }
+                menu = MenuBarSnapshot(state)
+            }
+            .onReceive(state.objectWillChange.receive(on: DispatchQueue.main)) { _ in
+                if menu.actionsChanged(state) {
+                    menu = MenuBarSnapshot(state)
+                }
+            }
         Divider()
-        switch state.timerState {
+        switch menu.timerState {
         case .workRunning, .workPaused:
-            Button(state.timerState == .workPaused ? "Resume now" : "Pause") { engine.togglePause() }
+            Button(menu.timerState == .workPaused ? "Resume now" : "Pause") { engine.togglePause() }
                 .keyboardShortcut("p")
             Menu("Pause until") {
                 ForEach([15, 30, 60], id: \.self) { minutes in
-                    let end = Date().addingTimeInterval(Double(minutes * 60))
+                    let end = menu.openedAt.addingTimeInterval(Double(minutes * 60))
                     Button("\(end.formatted(date: .omitted, time: .shortened)) · \(minutes) min") {
                         engine.pause(for: .seconds(minutes * 60))
                     }
                 }
                 Button("Choose a time…") { PausePicker.present() }
-                if state.pauseUntil != nil {
+                if menu.pauseUntil != nil {
                     Button("Until I resume") { engine.pauseIndefinitely() }
                 }
             }
@@ -56,9 +79,9 @@ struct MenuBarView: View {
             Divider()
             Button("Restart work timer") { engine.restartSession() }.keyboardShortcut("r")
         case .breakRunning, .snoozeRunning:
-            if state.timerState == .snoozeRunning {
+            if menu.timerState == .snoozeRunning {
                 Button("Restart break now") { engine.startBreakNow() }
-            } else if state.breakDeferred {
+            } else if menu.breakDeferred {
                 Button("Take break now") { engine.startBreakNow() }
             } else {
                 Button("Snooze \(settings.snoozeDurationMinutes) min") { engine.snoozeBreak() }
@@ -79,6 +102,27 @@ struct MenuBarView: View {
         Button("Quit Blink") { NSApplication.shared.terminate(nil) }
             .keyboardShortcut("q")
             .onAppear { today = TodayStats(events: AnalyticsService.shared.eventsForToday()) }
+    }
+}
+
+/// Keep the rows stable while the user navigates, unless the available actions change.
+@MainActor
+struct MenuBarSnapshot {
+    let openedAt = Date()
+    let heading: String
+    let timerState: TimerState
+    let pauseUntil: Date?
+    let breakDeferred: Bool
+
+    init(_ state: AppState) {
+        heading = MenuBarView.status(state)
+        timerState = state.timerState
+        pauseUntil = state.pauseUntil
+        breakDeferred = state.breakDeferred
+    }
+
+    func actionsChanged(_ state: AppState) -> Bool {
+        timerState != state.timerState || pauseUntil != state.pauseUntil || breakDeferred != state.breakDeferred
     }
 }
 

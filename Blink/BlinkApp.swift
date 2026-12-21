@@ -11,17 +11,6 @@ import UserNotifications
 @main
 struct BlinkApp: App {
 
-    // MARK: - State Objects
-
-    /// Observable app state - triggers UI updates
-    @StateObject private var appState = AppState.shared
-
-    /// Timer engine - must be retained to keep running
-    @StateObject private var timerEngine = TimerEngine.shared
-
-    /// Cancellables for Combine subscriptions
-    @State private var cancellables = Set<AnyCancellable>()
-
     // MARK: - App Body
 
     var body: some Scene {
@@ -29,8 +18,7 @@ struct BlinkApp: App {
         MenuBarExtra {
             MenuBarView()
         } label: {
-            Text(appState.menuBarTitle).monospacedDigit()
-                .accessibilityLabel(MenuBarView.status(appState))
+            MenuBarClock()
         }
         .menuBarExtraStyle(.menu)
     }
