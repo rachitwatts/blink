@@ -85,9 +85,6 @@ final class TimerEngine: ObservableObject {
     /// Configured snooze duration captured when snooze starts (avoids mid-snooze settings changes)
     private var configuredSnoozeDuration: Int = 0
 
-    /// Whether a breakDeferred analytics event has been recorded for this deferral cycle
-    private var hasDeferralBeenRecorded: Bool = false
-
     /// Timestamp when deferral started (for tracking total deferred time)
     private var deferralStartTime: Date?
 
@@ -98,8 +95,8 @@ final class TimerEngine: ObservableObject {
         case clock(Date)
     }
     private var pauseDeadline: PauseDeadline?
-    private var explicitShareOverride = false
-    private var heldPastReset = false
+    // The manual exception covers one break in the current context only.
+    private var manualContext: CallContext?
 
     func pause(for duration: Duration, now: ContinuousClock.Instant = .now) {
         guard appState.timerState == .workRunning || appState.timerState == .workPaused else { return }
@@ -149,31 +146,49 @@ final class TimerEngine: ObservableObject {
         }
     }
 
-    // Hide immediately on detection, even between timer callbacks. Only the
-    // next eligible tick can restore a held break. It already has a start event.
-    func sharingChanged(_ sharing: Bool) {
-        appState.sharingScreen = sharing
-        if !sharing { explicitShareOverride = false; return }
+    // Combine sends the new context before the detector property is updated.
+    // Use the supplied value to hide a visible break immediately.
+    func contextChanged(_ context: CallContext) {
+        appState.callContext = context
+        if context != manualContext { manualContext = nil }
+        guard context != .none else { return }
         if appState.isNudgeVisible { nudgeScheduler.dismissNudge() }
-        #if os(macOS)
-        InCallNudgeWindowController.shared.hide()
-        #endif
-        if appState.timerState == .breakRunning && !explicitShareOverride {
-            holdBreak()
+        if appState.breakDeferred || (appState.timerState == .breakRunning && context != manualContext) {
+            holdBreak(context)
         }
     }
 
-    private func holdBreak(waitingForActivity: Bool = false) {
-        appState.isOverlayVisible = false
+    private func holdBreak(_ context: CallContext) {
+        if appState.isOverlayVisible { appState.isOverlayVisible = false }
         if !appState.breakDeferred {
+            if appState.timerState == .workRunning { currentBreakId = UUID().uuidString }
             deferralStartTime = clock.now
-            AnalyticsService.shared.recordBreakDeferred(reason: "screen_sharing", breakId: currentBreakId)
+            let reason = context == .screenSharing ? "screen_sharing" : "call"
+            AnalyticsService.shared.recordBreakDeferred(reason: reason, breakId: currentBreakId)
+            appState.breakDeferred = true
         }
-        appState.breakDeferred = true
-        appState.breakDeferralReason = waitingForActivity ? "Waiting for activity" : "Screen sharing"
-        let idle = idleDetector.getIdleTime()
-        if idle >= Double(settings.idleResetThreshold) { heldPastReset = true }
-        updatePollingInterval(forIdleTime: idle)
+        let reason = context.reason ?? "Waiting for activity"
+        if appState.breakDeferralReason != reason { appState.breakDeferralReason = reason }
+        updatePollingInterval(forIdleTime: idleDetector.getIdleTime())
+    }
+
+    /// Keep exactly one pending break through a call, sharing, or a switch
+    /// between the two. Time away must not erase a break that is already due.
+    private func canDeliverBreak() -> Bool {
+        let context = callDetector.callContext
+        if context != .none && context != manualContext {
+            holdBreak(context)
+            return false
+        }
+        if appState.breakDeferred {
+            guard idleDetector.getIdleTime() < Double(settings.idleIgnoreThreshold) else {
+                holdBreak(.none)
+                return false
+            }
+            clearHold()
+            shouldResetOnNextActivity = false
+        }
+        return true
     }
 
     private func clearHold() {
@@ -188,12 +203,10 @@ final class TimerEngine: ObservableObject {
         appState.breakDeferred = false
         appState.breakDeferralReason = nil
         deferralStartTime = nil
-        hasDeferralBeenRecorded = false
-        heldPastReset = false
     }
 
     private func returnToWork() {
-        explicitShareOverride = false
+        manualContext = nil
         clearHold()
         appState.activeBreakExercise = nil
         appState.workElapsedSeconds = 0
@@ -206,24 +219,9 @@ final class TimerEngine: ObservableObject {
     }
 
     private func restoreBreakIfSafe() {
-        if callDetector.isScreenSharing { holdBreak(); return }
-        // Only a presentation hold waits for activity. An ordinary snooze
-        // must finish and honor the user's idle lock even if they walk away.
-        if appState.breakDeferred {
-            if idleDetector.getIdleTime() >= Double(settings.idleIgnoreThreshold) {
-                holdBreak(waitingForActivity: true)
-                return
-            }
-            if heldPastReset { returnToWork(); return }
-            clearHold()
-        }
-        if callDetector.isOnCall {
-            AnalyticsService.shared.recordInCallNudgeShown(breakId: currentBreakId)
-            #if os(macOS)
-            InCallNudgeWindowController.shared.show(duration: 4)
-            #endif
-            returnToWork()
-        } else if settings.breakStyle == .notificationOnly {
+        callDetector.refreshBeforeInterruption()
+        guard canDeliverBreak() else { return }
+        if settings.breakStyle == .notificationOnly {
             requestNotification()
         } else {
             appState.isOverlayVisible = true
@@ -232,7 +230,7 @@ final class TimerEngine: ObservableObject {
 
     private func requestNotification() {
         AnalyticsService.shared.recordNotificationRequest()
-        notifier.sendBreakNotification(soundEnabled: settings.soundEnabled, allowDuringShare: explicitShareOverride)
+        notifier.sendBreakNotification(soundEnabled: settings.soundEnabled, allowDuringShare: manualContext != nil)
         returnToWork()
         scheduleTimer(interval: activePollingInterval)
     }
@@ -302,7 +300,7 @@ final class TimerEngine: ObservableObject {
     func restartSession() {
         cancelPause()
         clearHold()
-        explicitShareOverride = false
+        manualContext = nil
         print("[TimerEngine] Restarting session")
         // If restarting during a break or snooze, record it as a skipped break
         if appState.timerState == .breakRunning || appState.timerState == .snoozeRunning {
@@ -330,7 +328,7 @@ final class TimerEngine: ObservableObject {
     func startBreakNow() {
         guard appState.timerState != .breakRunning || appState.breakDeferred else { return }
         cancelPause()
-        explicitShareOverride = callDetector.isScreenSharing
+        manualContext = callDetector.isOnCall ? callDetector.callContext : nil
         if appState.timerState == .breakRunning && appState.breakDeferred {
             clearHold()
             appState.isOverlayVisible = true
@@ -367,7 +365,7 @@ final class TimerEngine: ObservableObject {
             return
         }
         print("[TimerEngine] Snoozing break for \(settings.snoozeDurationMinutes) minutes")
-        explicitShareOverride = false
+        manualContext = nil
         clearHold()
         configuredSnoozeDuration = settings.snoozeDurationSeconds
         appState.snoozeRemainingSeconds = configuredSnoozeDuration
@@ -411,7 +409,7 @@ final class TimerEngine: ObservableObject {
             return
         }
         clearHold()
-        explicitShareOverride = false
+        manualContext = nil
         print("[TimerEngine] Skipping break, starting new session")
         AnalyticsService.shared.recordBreakSkipped(remainingSeconds: appState.breakRemainingSeconds)
         // Reset nudge timer for new session
@@ -456,8 +454,8 @@ final class TimerEngine: ObservableObject {
         }
         #endif
 
-        if appState.sharingScreen != callDetector.isScreenSharing {
-            sharingChanged(callDetector.isScreenSharing)
+        if appState.callContext != callDetector.callContext {
+            contextChanged(callDetector.callContext)
         }
         logToFile("tick: state=\(appState.timerState), snoozeRemaining=\(appState.snoozeRemainingSeconds)")
 
@@ -517,7 +515,14 @@ final class TimerEngine: ObservableObject {
         // Update polling interval based on idle state
         updatePollingInterval(forIdleTime: idleSeconds)
 
-        // Idle handling logic - the core of Blink's intelligence
+        // Once due, freeze the work counter until the pending break starts.
+        // Handle this before the idle reset and any further calendar shifts.
+        if appState.breakDeferred {
+            deliverBreak()
+            return
+        }
+
+        // Idle handling logic
         if idleSeconds < idleIgnore {
             // ACTIVE or SHORT IDLE (reading/thinking)
             // Treat as active work - count this time
@@ -532,11 +537,6 @@ final class TimerEngine: ObservableObject {
                 }
                 appState.workElapsedSeconds = 0
                 nudgeScheduler.resetTimer()
-                // Clear any lingering deferral state from the previous session
-                appState.breakDeferred = false
-                appState.breakDeferralReason = nil
-                hasDeferralBeenRecorded = false
-                deferralStartTime = nil
                 shouldResetOnNextActivity = false
             }
 
@@ -544,7 +544,6 @@ final class TimerEngine: ObservableObject {
             // Note: We add the polling interval, not just 1 second
             // This handles the adaptive polling correctly
             appState.workElapsedSeconds += Int(currentPollingInterval)
-
 
         } else if idleSeconds < idleReset {
             // MEDIUM IDLE (stepped away temporarily)
@@ -567,24 +566,6 @@ final class TimerEngine: ObservableObject {
         // Only deliver breaks when user is actively working — not during idle
         guard idleSeconds < idleIgnore else { return }
 
-        // Resolve any deferred break (from screen-sharing suppression) as soon as the condition clears.
-        // This runs before the calendar/work-duration checks so early-shifted deferrals are
-        // delivered promptly when screen sharing stops, even before the full work timer expires.
-        if appState.breakDeferred {
-            if !callDetector.isScreenSharing {
-                let deferredSeconds = Int(clock.now.timeIntervalSince(deferralStartTime ?? clock.now))
-                AnalyticsService.shared.recordBreakDeferralEnded(
-                    totalDeferredSeconds: deferredSeconds, breakId: currentBreakId
-                )
-                appState.breakDeferred = false
-                appState.breakDeferralReason = nil
-                hasDeferralBeenRecorded = false
-                deferralStartTime = nil
-                deliverBreak()
-            }
-            return
-        }
-
         // Calendar early shift: if break is almost due and a meeting starts soon, fire early
         let remainingWork = settings.workDurationSeconds - appState.workElapsedSeconds
         if remainingWork > 0 && remainingWork <= 60
@@ -598,46 +579,16 @@ final class TimerEngine: ObservableObject {
         // Check if work duration reached - context-aware break delivery
         if appState.workElapsedSeconds >= settings.workDurationSeconds {
             deliverBreak()
-        } else if !callDetector.isScreenSharing {
+        } else if !callDetector.isOnCall {
             nudgeScheduler.tick()
         }
     }
 
     /// Determine how to deliver a break based on call/screen-share context
     private func deliverBreak() {
+        callDetector.refreshBeforeInterruption()
         if appState.isNudgeVisible { nudgeScheduler.dismissNudge() }
-        if callDetector.isScreenSharing {
-            // Full suppression — defer until screen sharing stops
-            if !appState.breakDeferred {
-                print("[TimerEngine] Screen sharing detected, deferring break")
-                appState.breakDeferred = true
-                appState.breakDeferralReason = "Screen sharing"
-                deferralStartTime = clock.now
-            }
-            if !hasDeferralBeenRecorded {
-                currentBreakId = UUID().uuidString
-                AnalyticsService.shared.recordBreakDeferred(reason: "screen_sharing", breakId: currentBreakId)
-                hasDeferralBeenRecorded = true
-            }
-            return
-        }
-
-        if callDetector.isOnCall {
-            // In-call nudge — subtle reminder, reset work timer
-            print("[TimerEngine] On call, showing in-call nudge")
-            currentBreakId = UUID().uuidString
-            AnalyticsService.shared.recordSessionCompleted(
-                actualDuration: appState.workElapsedSeconds,
-                configuredDuration: settings.workDurationSeconds
-            )
-            AnalyticsService.shared.recordInCallNudgeShown(breakId: currentBreakId)
-            #if os(macOS)
-            InCallNudgeWindowController.shared.show(duration: 4)
-            #endif
-            appState.workElapsedSeconds = 0
-            nudgeScheduler.resetTimer()
-            return
-        }
+        guard canDeliverBreak() else { return }
 
         // Normal break delivery
         print("[TimerEngine] Work duration reached (\(appState.workElapsedSeconds)s), triggering break")
@@ -650,11 +601,8 @@ final class TimerEngine: ObservableObject {
 
     /// Handle a tick while in BreakRunning state
     private func handleBreakRunningTick() {
-        if callDetector.isScreenSharing && !explicitShareOverride {
-            holdBreak()
-            return
-        }
         if appState.breakDeferred { restoreBreakIfSafe(); return }
+        guard canDeliverBreak() else { return }
         if appState.breakRemainingSeconds > 0 {
             appState.breakRemainingSeconds -= 1
         } else {
@@ -671,6 +619,8 @@ final class TimerEngine: ObservableObject {
             current: appState.breakPhase
         )
         if newPhase != appState.breakPhase {
+            callDetector.refreshBeforeInterruption()
+            guard canDeliverBreak() else { return }
             print("[TimerEngine] Gentle break → \(newPhase) phase")
             appState.breakPhase = newPhase
         }
@@ -725,7 +675,7 @@ final class TimerEngine: ObservableObject {
     /// Trigger a break - show overlay and start countdown
     /// - Parameter isManual: true if triggered by user via "Start Break Now"
     private func triggerBreak(isManual: Bool = false) {
-        if !isManual { explicitShareOverride = false }
+        if !isManual { manualContext = nil }
         if appState.isNudgeVisible { nudgeScheduler.dismissNudge() }
         currentBreakId = UUID().uuidString
         configuredBreakDuration = settings.breakDurationSeconds
@@ -768,12 +718,9 @@ final class TimerEngine: ObservableObject {
             return
         }
 
-        guard !appState.breakDeferred else { return }
-        if callDetector.isScreenSharing && !explicitShareOverride {
-            holdBreak()
-            return
-        }
-        explicitShareOverride = false
+        callDetector.refreshBeforeInterruption()
+        guard !appState.breakDeferred, canDeliverBreak() else { return }
+        manualContext = nil
         let breakDuration = configuredBreakDuration - appState.breakRemainingSeconds
         AnalyticsService.shared.recordBreakCompleted(actualDuration: breakDuration)
 
@@ -782,7 +729,7 @@ final class TimerEngine: ObservableObject {
         nudgeScheduler.resetTimer()
 
         // Lock screen if enabled and user is idle
-        if settings.lockScreenAfterBreak && !callDetector.isScreenSharing && !appState.breakDeferred {
+        if settings.lockScreenAfterBreak && !callDetector.isOnCall && !appState.breakDeferred {
             let isIdle = idleDetector.getIdleTime() >= TimeInterval(settings.idleIgnoreThreshold)
             if isIdle {
                 screenLock.lockScreen()

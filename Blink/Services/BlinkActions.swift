@@ -62,6 +62,9 @@ enum BlinkActions {
 
         case .status:
             let state = appState.timerState
+            if state != .workPaused, appState.breakDeferred, let reason = appState.breakDeferralReason {
+                return BlinkActionResult(success: true, message: "Break waiting · " + reason)
+            }
             let time = appState.displayTime
             let message: String
 

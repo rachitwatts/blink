@@ -21,6 +21,7 @@ Staring at screens for extended periods causes eye strain, dry eyes, and fatigue
 - **Full-Screen Overlay** — Gentle reminder that covers all displays
 - **Snooze & Skip** — Press Esc to snooze, double-Esc to skip
 - **Global Shortcuts** — ⌘⇧B to pause/resume, ⌘⇧R to restart
+- **Calls and presentations** — Blink holds a due break during a detected call or screen share. Open the menu to see why or start the break yourself. When the call or share ends, the break appears once you're active.
 - **Idle Detection** — Pauses automatically when you're away
 - **Launch at Login** — Starts automatically with your Mac
 - **Minimal & Native** — Built with SwiftUI, runs quietly in your menu bar

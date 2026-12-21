@@ -105,7 +105,7 @@ extension WeeklySummaryService: UNUserNotificationCenterDelegate {
     ) {
         let manual = notification.request.identifier.hasPrefix("blink-manual-")
         Task { @MainActor in
-            completionHandler(!manual && CallDetector.shared.isScreenSharing ? [] : [.banner, .sound])
+            completionHandler(!manual && CallDetector.shared.isOnCall ? [] : [.banner, .sound])
         }
     }
 

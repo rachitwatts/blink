@@ -21,10 +21,18 @@ protocol IdleTimeProvider {
     func getIdleTime() -> TimeInterval
 }
 
-enum CallContext {
+enum CallContext: Equatable {
     case none
-    case onCall
+    case onCall(String)
     case screenSharing
+
+    var reason: String? {
+        switch self {
+        case .none: return nil
+        case .onCall(let app): return app + " call detected"
+        case .screenSharing: return "Screen sharing"
+        }
+    }
 }
 
 @MainActor
@@ -32,6 +40,11 @@ protocol CallDetectorProtocol: AnyObject {
     var callContext: CallContext { get }
     var isOnCall: Bool { get }
     var isScreenSharing: Bool { get }
+    func refreshBeforeInterruption()
+}
+
+extension CallDetectorProtocol {
+    func refreshBeforeInterruption() {}
 }
 
 protocol CalendarMonitorProtocol: AnyObject {
