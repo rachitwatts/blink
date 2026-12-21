@@ -320,6 +320,33 @@ final class TimerEngineDeliveryModeTests: BlinkTestCase {
 final class PresentationAndPauseTests: BlinkTestCase {
     private var state: AppState { .shared }
     private var engine: TimerEngine { .shared }
+
+    func testMenuStaysStableAcrossTicksAndRefreshesOnReopen() {
+        let menu = MenuBarSnapshot(state)
+        let clock = state.menuBarTitle
+        for _ in 0..<4 {
+            engine.tick()
+            XCTAssertFalse(menu.actionsChanged(state))
+        }
+        XCTAssertNotEqual(state.menuBarTitle, clock)
+        XCTAssertNotEqual(MenuBarSnapshot(state).heading, menu.heading)
+    }
+
+    func testMenuUpdatesForPauseDeadlineAndBreakActions() {
+        let working = MenuBarSnapshot(state)
+        engine.pause(for: .seconds(900))
+        XCTAssertTrue(working.actionsChanged(state))
+        let timed = MenuBarSnapshot(state)
+        engine.pauseIndefinitely()
+        XCTAssertTrue(timed.actionsChanged(state))
+        engine.startBreakNow()
+        let activeBreak = MenuBarSnapshot(state)
+        engine.tick()
+        XCTAssertFalse(activeBreak.actionsChanged(state))
+        engine.sharingChanged(true)
+        XCTAssertTrue(activeBreak.actionsChanged(state))
+    }
+
     private func count(_ type: EventType) -> Int {
         AnalyticsService.shared.allEvents().filter { $0.type == type }.count
     }
