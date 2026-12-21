@@ -73,6 +73,22 @@ final class CallDetectorTests: BlinkTestCase {
         }
     }
 
+    func testNativePlaybackCannotExtendMuteGraceAfterHangup() {
+        let detector = CallDetector.shared
+        let start = Date()
+        var playback = CallEvidence()
+        playback.addAudio(bundleID: "com.microsoft.teams2", input: false, output: true)
+        var call = playback
+        call.addAudio(bundleID: "com.microsoft.teams2.helper", input: true, output: false)
+        detector.update(sharing: false, enabled: true, evidence: call, now: start)
+        for seconds in [895, 900, 905] {
+            detector.update(sharing: false, enabled: true, evidence: playback,
+                            now: start.addingTimeInterval(TimeInterval(seconds)))
+            // The first miss at 900 seconds still gets the normal debounce.
+            XCTAssertEqual(detector.callContext, seconds == 905 ? .none : .onCall("Teams"))
+        }
+    }
+
     func testWebKitAudioAndSafariTitlesShareOneStableCallLabel() {
         var evidence = CallEvidence()
         evidence.addAudio(bundleID: "com.apple.WebKit.GPU", input: false, output: true)

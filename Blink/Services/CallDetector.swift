@@ -78,26 +78,22 @@ struct CallEvidence {
     struct Match {
         let client: Client
         let service: String
+        let lastInputAt: Date?
     }
 
-    func match(continuing previous: Match? = nil) -> Match? {
+    func match(continuing previous: Match? = nil, now: Date = Date()) -> Match? {
         for client in Client.allCases where outputs.contains(client) {
-            // Keep the label stable for manual breaks when tabs change.
-            // Native calls can release the mic on mute. Browser playback
-            // alone needs a visible meeting title even after a call.
-            if let previous, previous.client == client,
-               !client.browser || inputs.contains(client) || meetings[client] != nil {
-                return previous
-            }
-            if let meeting = meetings[client] {
-                // A muted participant can still be receiving meeting audio.
-                return Match(client: client, service: meeting)
-            }
-            guard inputs.contains(client) else { continue }
-            // macOS can redact titles. Never prompt for Screen Recording access.
-            if !client.browser || !readableTitles.contains(client) {
-                return Match(client: client, service: client.rawValue)
-            }
+            let prior = previous?.client == client ? previous : nil
+            let hasInput = inputs.contains(client)
+            let lastInput = hasInput ? now : prior?.lastInputAt
+            // Native calls can release the mic on mute, but some apps leave
+            // output open after hangup. Playback must not renew this grace.
+            let muted = !client.browser && (lastInput.map { now.timeIntervalSince($0) < 15 * 60 } ?? false)
+            let active = hasInput && (prior != nil || !client.browser || !readableTitles.contains(client))
+            guard active || muted || meetings[client] != nil else { continue }
+            // Keep manual breaks stable when switching browser tabs.
+            let label = prior?.service ?? meetings[client] ?? client.rawValue
+            return Match(client: client, service: label, lastInputAt: lastInput)
         }
         return nil
     }
@@ -152,8 +148,8 @@ final class CallDetector: ObservableObject, CallDetectorProtocol {
         update(sharing: sharing, enabled: enabled, evidence: evidence)
     }
 
-    func update(sharing: Bool, enabled: Bool, evidence: CallEvidence) {
-        let match = enabled ? evidence.match(continuing: lastMatch) : nil
+    func update(sharing: Bool, enabled: Bool, evidence: CallEvidence, now: Date = Date()) {
+        let match = enabled ? evidence.match(continuing: lastMatch, now: now) : nil
         let next: CallContext = sharing ? .screenSharing :
             (match.map { .onCall($0.service) } ?? .none)
         // A device change can briefly interrupt audio. Confirm the end of a
