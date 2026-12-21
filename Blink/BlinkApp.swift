@@ -29,15 +29,8 @@ struct BlinkApp: App {
         MenuBarExtra {
             MenuBarView()
         } label: {
-            // Display timer or eye health score flash
-            // Score flashes briefly every 5 minutes during work only
-            if appState.showingScore && appState.timerState == .workRunning {
-                Text(appState.scoreFlashGrade)
-                    .monospacedDigit()
-            } else {
-                Text(appState.menuBarTitle)
-                    .monospacedDigit()
-            }
+            Text(appState.menuBarTitle).monospacedDigit()
+                .accessibilityLabel(MenuBarView.status(appState))
         }
         .menuBarExtraStyle(.menu)
     }
@@ -60,6 +53,12 @@ struct BlinkApp: App {
         CloudKVSSync.shared.start()
 
         // Start call detection and calendar monitoring
+        CallDetector.shared.$callContext
+            .removeDuplicates()
+            .sink { context in
+                TimerEngine.shared.sharingChanged(context == .screenSharing)
+            }
+            .store(in: &BlinkAppStorage.shared.cancellables)
         CallDetector.shared.start()
         CalendarMonitor.shared.start()
 
@@ -100,6 +99,7 @@ struct BlinkApp: App {
         AppState.shared.$isOverlayVisible
             .receive(on: DispatchQueue.main)
             .sink { isVisible in
+                guard isVisible == AppState.shared.isOverlayVisible else { return }
                 if isVisible {
                     let phase = AppState.shared.breakPhase
                     print("[BlinkApp] Showing overlay (phase: \(phase))")
@@ -115,7 +115,7 @@ struct BlinkApp: App {
         AppState.shared.$isNudgeVisible
             .receive(on: DispatchQueue.main)
             .sink { isVisible in
-                if isVisible {
+                if isVisible && AppState.shared.isNudgeVisible && !CallDetector.shared.isScreenSharing {
                     NudgeWindowController.shared.show()
                 } else {
                     NudgeWindowController.shared.hide()
@@ -160,26 +160,6 @@ struct BlinkApp: App {
             AnalyticsService.shared.recordAppQuit(totalActiveSeconds: appState.workElapsedSeconds)
         }
 
-        // Score flash timer - show eye health grade every 5 minutes during work
-        Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { _ in
-            Task { @MainActor in
-                // Only flash during work sessions
-                guard AppState.shared.timerState == .workRunning else { return }
-
-                // Only flash if there are session/break events today (not just appLaunched)
-                let events = AnalyticsService.shared.eventsForToday()
-                let hasSessionActivity = events.contains { $0.type == .sessionCompleted || $0.type == .breakCompleted || $0.type == .breakSkipped }
-                guard hasSessionActivity else { return }
-
-                AppState.shared.scoreFlashGrade = AnalyticsService.shared.todaySummary().eyeHealthGrade
-                AppState.shared.showingScore = true
-
-                // Hide after 5 seconds
-                DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
-                    AppState.shared.showingScore = false
-                }
-            }
-        }
     }
 }
 

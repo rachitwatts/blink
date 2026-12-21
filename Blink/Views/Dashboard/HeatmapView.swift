@@ -4,12 +4,12 @@ struct HeatmapDay: Identifiable {
     let id = UUID()
     let date: Date
     let value: Int
-    let eyeHealthGrade: String?
+    let finished: Int
 }
 
 enum HeatmapMode: String, CaseIterable {
     case sessions = "Focus Sessions"
-    case eyeHealth = "Eye Health"
+    case finished = "Timers finished"
 }
 
 struct HeatmapView: View {
@@ -41,6 +41,7 @@ struct HeatmapView: View {
                             .fill(colorFor(day))
                             .frame(width: cellSize, height: cellSize)
                             .help(tooltipFor(day))
+                            .accessibilityLabel(tooltipFor(day))
                     }
                 }
             }
@@ -70,16 +71,8 @@ struct HeatmapView: View {
         switch mode {
         case .sessions:
             return colorForLevel(min(day.value, 4))
-        case .eyeHealth:
-            guard let grade = day.eyeHealthGrade else { return colorForLevel(0) }
-            switch grade {
-            case "A+", "A": return colorForLevel(4)
-            case "A-": return colorForLevel(3)
-            case "B+", "B": return colorForLevel(2)
-            case "C": return colorForLevel(1)
-            case "D": return .red.opacity(0.6)
-            default: return colorForLevel(0)
-            }
+        case .finished:
+            return colorForLevel(min(day.finished, 4))
         }
     }
 
@@ -100,8 +93,8 @@ struct HeatmapView: View {
         switch mode {
         case .sessions:
             return "\(formatter.string(from: day.date)): \(day.value) sessions"
-        case .eyeHealth:
-            return "\(formatter.string(from: day.date)): \(day.eyeHealthGrade ?? "No data")"
+        case .finished:
+            return "\(formatter.string(from: day.date)): \(day.finished) timers finished"
         }
     }
 }

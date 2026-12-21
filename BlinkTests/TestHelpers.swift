@@ -30,9 +30,11 @@ final class SpyScreenLock: ScreenLocking {
 /// Records break-notification requests instead of posting real OS notifications.
 final class SpyBreakNotifier: BreakNotifying {
     private(set) var sendCount = 0
+    private(set) var allowedDuringShare = false
     private(set) var lastSoundEnabled: Bool?
-    func sendBreakNotification(soundEnabled: Bool) {
+    func sendBreakNotification(soundEnabled: Bool, allowDuringShare: Bool) {
         sendCount += 1
+        allowedDuringShare = allowDuringShare
         lastSoundEnabled = soundEnabled
     }
 }

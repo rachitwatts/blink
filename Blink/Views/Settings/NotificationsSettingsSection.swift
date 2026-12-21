@@ -21,7 +21,7 @@ struct NotificationsSettingsSection: View {
                         WeeklySummaryService.shared.reschedule()
                     }
 
-                Text("One notification per week with your top eye health insight and an actionable suggestion.")
+                Text("Open Week to see the seven complete days before the reminder.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
 

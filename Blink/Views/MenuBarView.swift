@@ -1,126 +1,120 @@
 #if os(macOS)
 import SwiftUI
 
-/// Menu bar dropdown content
-///
-/// Provides controls for the timer:
-/// - Pause/Resume toggle
-/// - Restart Session
-/// - Start Break Now
-/// - Quit
 struct MenuBarView: View {
-
-    // MARK: - State
-
-    @ObservedObject private var appState = AppState.shared
-    @ObservedObject private var timerEngine = TimerEngine.shared
+    @ObservedObject private var state = AppState.shared
+    private let engine = TimerEngine.shared
     @ObservedObject private var settings = Settings.shared
-    @ObservedObject private var updaterService = UpdaterService.shared
-    @State private var summary: TodaySummary?
+    @State private var today: TodayStats?
 
-    // MARK: - Body
+    static func status(_ state: AppState) -> String {
+        if state.timerState == .workPaused {
+            if let end = state.pauseUntil {
+                let prefix = Calendar.current.isDateInToday(end) ? "" : "tomorrow "
+                return "Paused until " + prefix + end.formatted(date: .omitted, time: .shortened)
+            }
+            return "Paused until you resume"
+        }
+        if state.breakDeferred { return "Break on hold · " + (state.breakDeferralReason ?? "Waiting") }
+        switch state.timerState {
+        case .workRunning, .workPaused:
+            if state.sharingScreen { return "Screen sharing · Automatic breaks on hold" }
+            if state.waitingForInput { return "Waiting for activity · Clock stopped" }
+            let seconds = max(0, state.settings.workDurationSeconds - state.workElapsedSeconds)
+            return "Next break in " + TimeFormatting.formatTime(seconds) + " · " + state.settings.breakStyle.displayName
+        case .snoozeRunning:
+            let end = Date().addingTimeInterval(Double(state.snoozeRemainingSeconds))
+            return state.sharingScreen ? "Snoozed · Waiting for screen sharing to end" :
+                "Snoozed until " + end.formatted(date: .omitted, time: .shortened)
+        case .breakRunning:
+            return "Break · " + state.displayTime + " left"
+        }
+    }
 
     var body: some View {
-        Group {
-            // MARK: Today Summary
-
-            if let summary {
-                Text("Today: \(summary.focusTimeFormatted) \u{00B7} \(summary.sessionsCompleted) sessions \u{00B7} \(summary.eyeHealthGrade)")
-                    .font(.system(size: 11))
-                    .foregroundColor(.secondary)
-                    .padding(.bottom, 4)
-            }
-
-            if appState.breakDeferred, let reason = appState.breakDeferralReason {
-                Text("Break suppressed: \(reason)")
-                    .font(.system(size: 11))
-                    .foregroundColor(.orange)
-            }
-
-            Divider()
-
-            // MARK: Timer Controls
-
-            // Pause/Resume toggle
-            pauseResumeButton
-
-            // Restart session
-            Button("Restart Session") {
-                timerEngine.restartSession()
-            }
-            .keyboardShortcut("r", modifiers: [.command])
-
-            // Start break now
-            Button("Start Break Now") {
-                timerEngine.startBreakNow()
-            }
-            .disabled(appState.timerState == .breakRunning)
-
-            Divider()
-
-            // MARK: Settings
-
-            Button("Settings...") {
-                SettingsWindowController.shared.showSettings()
-            }
-            .keyboardShortcut(",", modifiers: [.command])
-
-            Button("Dashboard...") {
-                DashboardWindowController.shared.showDashboard()
-            }
-            .keyboardShortcut("d", modifiers: [.command])
-
-            Divider()
-
-            // MARK: Launch at Login
-
-            Toggle("Launch at Login", isOn: $settings.launchAtLogin)
-                .onChange(of: settings.launchAtLogin) { _, newValue in
-                    LaunchAtLoginManager.shared.setEnabled(newValue)
+        Text(Self.status(state))
+        Divider()
+        switch state.timerState {
+        case .workRunning, .workPaused:
+            Button(state.timerState == .workPaused ? "Resume now" : "Pause") { engine.togglePause() }
+                .keyboardShortcut("p")
+            Menu("Pause until") {
+                ForEach([15, 30, 60], id: \.self) { minutes in
+                    let end = Date().addingTimeInterval(Double(minutes * 60))
+                    Button("\(end.formatted(date: .omitted, time: .shortened)) · \(minutes) min") {
+                        engine.pause(for: .seconds(minutes * 60))
+                    }
                 }
-
-            Button("Check for Updates...") {
-                updaterService.checkForUpdates()
+                Button("Choose a time…") { PausePicker.present() }
+                if state.pauseUntil != nil {
+                    Button("Until I resume") { engine.pauseIndefinitely() }
+                }
             }
-
+            Button(settings.breakStyle == .notificationOnly ? "Send break reminder" : "Start full-screen break now") {
+                engine.startBreakNow()
+            }
             Divider()
-
-            // MARK: Quit
-
-            Button("Quit Blink") {
-                #if os(macOS)
-                NSApplication.shared.terminate(nil)
-                #endif
+            Button("Restart work timer") { engine.restartSession() }.keyboardShortcut("r")
+        case .breakRunning, .snoozeRunning:
+            if state.timerState == .snoozeRunning {
+                Button("Restart break now") { engine.startBreakNow() }
+            } else if state.breakDeferred {
+                Button("Take break now") { engine.startBreakNow() }
+            } else {
+                Button("Snooze \(settings.snoozeDurationMinutes) min") { engine.snoozeBreak() }
             }
+            Button("Skip this break") { engine.skipBreak() }
+        }
+        Divider()
+        if let today {
+            Text("Today · \(today.focusTimeFormatted) focus · \(today.breaksCompleted) finished · \(today.breaksSkipped) skipped")
+        }
+        Button("Dashboard…") { DashboardWindowController.shared.showDashboard() }.keyboardShortcut("d")
+        Button("Settings…") { SettingsWindowController.shared.showSettings() }.keyboardShortcut(",")
+        Divider()
+        Toggle("Launch at Login", isOn: $settings.launchAtLogin)
+            .onChange(of: settings.launchAtLogin) { _, value in LaunchAtLoginManager.shared.setEnabled(value) }
+        Button("Check for Updates…") { UpdaterService.shared.checkForUpdates() }
+        Divider()
+        Button("Quit Blink") { NSApplication.shared.terminate(nil) }
             .keyboardShortcut("q")
-        }
-        .onAppear { refreshSummary() }
-    }
-
-    // MARK: - Pause/Resume Button
-
-    private var pauseResumeButton: some View {
-        let isPaused = appState.timerState == .workPaused
-        let isBreak = appState.timerState == .breakRunning || appState.timerState == .snoozeRunning
-
-        return Button(isPaused ? "Resume" : "Pause") {
-            timerEngine.togglePause()
-        }
-        .keyboardShortcut("p", modifiers: [.command])
-        .disabled(isBreak)
-    }
-
-    // MARK: - Data Loading
-
-    private func refreshSummary() {
-        summary = AnalyticsService.shared.todaySummary()
+            .onAppear { today = TodayStats(events: AnalyticsService.shared.eventsForToday()) }
     }
 }
 
-// MARK: - Preview
+private struct PausePicker: View {
+    @MainActor private static var window: NSWindow?
+    @State private var time = Date().addingTimeInterval(1800)
 
-#Preview {
-    MenuBarView()
-        .frame(width: 200)
+    static func present() {
+        if window == nil {
+            let panel = NSWindow(contentViewController: NSHostingController(rootView: PausePicker()))
+            panel.title = "Pause Blink"
+            panel.styleMask = [.titled, .closable]
+            panel.isReleasedWhenClosed = false
+            panel.center()
+            window = panel
+        } else {
+            window?.contentViewController = NSHostingController(rootView: PausePicker())
+        }
+        window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            DatePicker("Resume at", selection: $time, displayedComponents: .hourAndMinute)
+            Text(TimerEngine.nextPauseEnd(time, after: Date()), format: .dateTime.weekday(.wide).hour().minute())
+                .foregroundStyle(.secondary)
+            HStack {
+                Spacer()
+                Button("Cancel") { Self.window?.close() }.keyboardShortcut(.cancelAction)
+                Button("Pause") {
+                    TimerEngine.shared.pause(until: time)
+                    Self.window?.close()
+                }.keyboardShortcut(.defaultAction)
+            }
+        }.padding(22).frame(width: 300)
+    }
 }
 #endif

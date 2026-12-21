@@ -43,5 +43,5 @@ protocol ScreenLocking {
 }
 
 protocol BreakNotifying {
-    func sendBreakNotification(soundEnabled: Bool)
+    func sendBreakNotification(soundEnabled: Bool, allowDuringShare: Bool)
 }
