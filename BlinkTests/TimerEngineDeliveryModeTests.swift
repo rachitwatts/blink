@@ -337,6 +337,57 @@ final class PresentationAndPauseTests: BlinkTestCase {
         engine.tick()
     }
 
+    private func expireSnoozeWhileAway() {
+        due()
+        engine.snoozeBreak()
+        mockIdle.idleTime = 120
+        state.snoozeRemainingSeconds = 0
+        engine.tick()
+    }
+
+    func testSnoozeWhileAwayWithoutSharingRunsAndFinishesOnce() {
+        Settings.shared.lockScreenAfterBreak = false
+        expireSnoozeWhileAway()
+        XCTAssertTrue(state.isOverlayVisible)
+        XCTAssertFalse(state.breakDeferred)
+        let seconds = Settings.shared.breakDurationSeconds
+        engine.tick()
+        XCTAssertEqual(state.breakRemainingSeconds, seconds - 1)
+        mockIdle.idleTime = 420
+        for _ in 0..<seconds { engine.tick() }
+        XCTAssertEqual(state.timerState, .workRunning)
+        XCTAssertEqual(count(.breakStarted), 1)
+        XCTAssertEqual(count(.snoozeExpired), 1)
+        XCTAssertEqual(count(.breakCompleted), 1)
+        XCTAssertEqual(count(.breakDeferred), 0)
+        XCTAssertEqual(mockScreenLock.lockCount, 0)
+    }
+
+    func testIdleSnoozeLocksExactlyOnceWhenEnabledWithoutSharing() {
+        Settings.shared.lockScreenAfterBreak = true
+        expireSnoozeWhileAway()
+        mockIdle.idleTime = 420
+        for _ in 0...Settings.shared.breakDurationSeconds { engine.tick() }
+        XCTAssertEqual(mockScreenLock.lockCount, 1)
+        XCTAssertEqual(count(.breakCompleted), 1)
+        engine.tick()
+        XCTAssertEqual(mockScreenLock.lockCount, 1)
+    }
+
+    func testExplicitTakeBreakReleasesOnlyTheCurrentHold() {
+        snoozeWhileSharing()
+        XCTAssertTrue(BlinkActions.execute(.takeBreak).success)
+        XCTAssertTrue(state.isOverlayVisible)
+        XCTAssertFalse(state.breakDeferred)
+        XCTAssertFalse(BlinkActions.execute(.takeBreak).success)
+        XCTAssertEqual(count(.breakStarted), 1)
+        engine.snoozeBreak()
+        state.snoozeRemainingSeconds = 0
+        engine.tick()
+        XCTAssertTrue(state.breakDeferred)
+        XCTAssertFalse(state.isOverlayVisible)
+    }
+
     func testShareAtSnoozeExpiryReturnsOnce() {
         snoozeWhileSharing()
         for _ in 0..<25 { engine.tick() }
@@ -367,6 +418,7 @@ final class PresentationAndPauseTests: BlinkTestCase {
     }
 
     func testShareWhileDimmedFreezesBeforeFullscreenAndNeverLocks() {
+        Settings.shared.lockScreenAfterBreak = true
         due()
         for _ in 0..<19 { engine.tick() }
         XCTAssertEqual(state.breakPhase, .dimmed)

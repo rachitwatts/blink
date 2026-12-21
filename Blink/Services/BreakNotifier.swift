@@ -18,7 +18,8 @@ struct SystemBreakNotifier: BreakNotifying {
                 trigger: nil
             )
             Task { @MainActor in
-                // Authorization may have taken long enough for a presentation to start.
+                // History counts requests, not delivery. If sharing began during
+                // authorization, drop the prompt instead of interrupting the presenter.
                 guard allowDuringShare || !CallDetector.shared.isScreenSharing else { return }
                 try? await center.add(request)
             }

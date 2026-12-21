@@ -159,22 +159,28 @@ final class TimerEngine: ObservableObject {
         InCallNudgeWindowController.shared.hide()
         #endif
         if appState.timerState == .breakRunning && !explicitShareOverride {
-            holdBreak(reason: "Screen sharing")
+            holdBreak()
         }
     }
 
-    private func holdBreak(reason: String) {
+    private func holdBreak(waitingForActivity: Bool = false) {
         appState.isOverlayVisible = false
         if !appState.breakDeferred {
             deferralStartTime = clock.now
-            AnalyticsService.shared.recordBreakDeferred(reason: reason, breakId: currentBreakId)
+            AnalyticsService.shared.recordBreakDeferred(reason: "screen_sharing", breakId: currentBreakId)
         }
         appState.breakDeferred = true
-        appState.breakDeferralReason = reason
-        if idleDetector.getIdleTime() >= Double(settings.idleResetThreshold) { heldPastReset = true }
+        appState.breakDeferralReason = waitingForActivity ? "Waiting for activity" : "Screen sharing"
+        let idle = idleDetector.getIdleTime()
+        if idle >= Double(settings.idleResetThreshold) { heldPastReset = true }
+        updatePollingInterval(forIdleTime: idle)
     }
 
     private func clearHold() {
+        // A held break may have been polling every five seconds while idle.
+        if appState.breakDeferred && currentPollingInterval != activePollingInterval {
+            scheduleTimer(interval: activePollingInterval)
+        }
         if appState.breakDeferred, let start = deferralStartTime {
             AnalyticsService.shared.recordBreakDeferralEnded(
                 totalDeferredSeconds: max(0, Int(clock.now.timeIntervalSince(start))), breakId: currentBreakId)
@@ -200,11 +206,17 @@ final class TimerEngine: ObservableObject {
     }
 
     private func restoreBreakIfSafe() {
-        let idle = idleDetector.getIdleTime()
-        if callDetector.isScreenSharing { holdBreak(reason: "Screen sharing"); return }
-        if idle >= Double(settings.idleIgnoreThreshold) { holdBreak(reason: "Waiting for activity"); return }
-        if heldPastReset { returnToWork(); return }
-        clearHold()
+        if callDetector.isScreenSharing { holdBreak(); return }
+        // Only a presentation hold waits for activity. An ordinary snooze
+        // must finish and honor the user's idle lock even if they walk away.
+        if appState.breakDeferred {
+            if idleDetector.getIdleTime() >= Double(settings.idleIgnoreThreshold) {
+                holdBreak(waitingForActivity: true)
+                return
+            }
+            if heldPastReset { returnToWork(); return }
+            clearHold()
+        }
         if callDetector.isOnCall {
             AnalyticsService.shared.recordInCallNudgeShown(breakId: currentBreakId)
             #if os(macOS)
@@ -639,7 +651,7 @@ final class TimerEngine: ObservableObject {
     /// Handle a tick while in BreakRunning state
     private func handleBreakRunningTick() {
         if callDetector.isScreenSharing && !explicitShareOverride {
-            holdBreak(reason: "Screen sharing")
+            holdBreak()
             return
         }
         if appState.breakDeferred { restoreBreakIfSafe(); return }
@@ -758,7 +770,7 @@ final class TimerEngine: ObservableObject {
 
         guard !appState.breakDeferred else { return }
         if callDetector.isScreenSharing && !explicitShareOverride {
-            holdBreak(reason: "Screen sharing")
+            holdBreak()
             return
         }
         explicitShareOverride = false

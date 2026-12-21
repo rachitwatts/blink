@@ -36,7 +36,8 @@ enum BlinkActions {
         switch action {
         case .takeBreak:
             let state = appState.timerState
-            guard state == .workRunning || state == .workPaused || state == .snoozeRunning else {
+            guard state == .workRunning || state == .workPaused || state == .snoozeRunning
+                    || (state == .breakRunning && appState.breakDeferred) else {
                 return BlinkActionResult(
                     success: false,
                     message: "Cannot start break in state: \(state.description)"

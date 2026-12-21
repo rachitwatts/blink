@@ -31,14 +31,15 @@ struct RhythmDraft: Equatable {
 struct TimerSettingsSection: View {
     @ObservedObject var settings: Settings
     @State private var draft: RhythmDraft
-    @State private var saved: RhythmDraft
+    private var saved: RhythmDraft {
+        RhythmDraft(work: settings.workDurationMinutes, rest: settings.breakDurationMinutes)
+    }
     @ObservedObject private var state = AppState.shared
 
     init(settings: Settings) {
         self.settings = settings
         let current = RhythmDraft(work: settings.workDurationMinutes, rest: settings.breakDurationMinutes)
         _draft = State(initialValue: current)
-        _saved = State(initialValue: current)
     }
 
     var body: some View {
@@ -66,7 +67,6 @@ struct TimerSettingsSection: View {
                     if draft != saved { Button("Cancel") { draft = saved } }
                     Button("Save") {
                         if draft.save(to: settings) {
-                            saved = RhythmDraft(work: settings.workDurationMinutes, rest: settings.breakDurationMinutes)
                             draft = saved
                         }
                     }
@@ -84,7 +84,13 @@ struct TimerSettingsSection: View {
                 Text("Lock screen after a break").frame(maxWidth: .infinity, alignment: .leading)
                 Text("Only after \(settings.idleIgnoreThreshold) seconds without input.")
             }
-        }.toggleStyle(.switch)
+        }
+        .toggleStyle(.switch)
+        .onChange(of: saved) { previous, current in
+            // A synced change updates an untouched form. Cancel always uses
+            // the latest settings, without overwriting a draft mid-edit.
+            if draft == previous { draft = current }
+        }
     }
 
     private var note: String {
