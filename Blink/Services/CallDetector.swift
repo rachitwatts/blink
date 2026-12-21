@@ -8,6 +8,8 @@ import Combine
 struct CallEvidence {
     enum Client: String, CaseIterable {
         case zoom = "Zoom", teams = "Teams", faceTime = "FaceTime", webex = "Webex"
+        case slack = "Slack", discord = "Discord", whatsApp = "WhatsApp"
+        case signal = "Signal", telegram = "Telegram", skype = "Skype"
         case chrome = "Chrome", safari = "Safari", edge = "Edge", firefox = "Firefox"
         case brave = "Brave", arc = "Arc"
 
@@ -19,9 +21,15 @@ struct CallEvidence {
             case "us.zoom.xos", "us.zoom.caphost", "us.zoom.zoomus": self = .zoom
             case "com.microsoft.teams", "com.microsoft.teams2": self = .teams
             case "com.apple.facetime", "com.apple.avconferenced": self = .faceTime
-            case "com.cisco.webexmeetingsapp", "com.cisco.webex2": self = .webex
+            case "com.cisco.webexmeetingsapp", "com.cisco.webex2", "cisco-systems.spark": self = .webex
+            case "com.tinyspeck.slackmacgap": self = .slack
+            case "com.hnc.discord": self = .discord
+            case "net.whatsapp.whatsapp", "net.whatsapp.whatsapp-desktop": self = .whatsApp
+            case "org.whispersystems.signal-desktop": self = .signal
+            case "ru.keepcoder.telegram", "org.telegram.desktop": self = .telegram
+            case "com.skype.skype": self = .skype
             case "com.google.chrome": self = .chrome
-            case "com.apple.safari": self = .safari
+            case "com.apple.safari", "com.apple.webkit.gpu": self = .safari
             case "com.microsoft.edgemac": self = .edge
             case "org.mozilla.firefox", "org.mozilla.plugincontainer": self = .firefox
             case "com.brave.browser": self = .brave
@@ -32,8 +40,8 @@ struct CallEvidence {
 
         var browser: Bool {
             switch self {
-            case .zoom, .teams, .faceTime, .webex: return false
-            default: return true
+            case .chrome, .safari, .edge, .firefox, .brave, .arc: return true
+            default: return false
             }
         }
     }
@@ -74,13 +82,18 @@ struct CallEvidence {
 
     func match(continuing previous: Match? = nil) -> Match? {
         for client in Client.allCases where outputs.contains(client) {
+            // Keep the label stable for manual breaks when tabs change.
+            // Native calls can release the mic on mute. Browser playback
+            // alone needs a visible meeting title even after a call.
+            if let previous, previous.client == client,
+               !client.browser || inputs.contains(client) || meetings[client] != nil {
+                return previous
+            }
             if let meeting = meetings[client] {
                 // A muted participant can still be receiving meeting audio.
                 return Match(client: client, service: meeting)
             }
             guard inputs.contains(client) else { continue }
-            // Keep an established call when another tab comes forward.
-            if let previous, previous.client == client { return previous }
             // macOS can redact titles. Never prompt for Screen Recording access.
             if !client.browser || !readableTitles.contains(client) {
                 return Match(client: client, service: client.rawValue)

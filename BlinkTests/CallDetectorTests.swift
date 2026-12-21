@@ -54,13 +54,37 @@ final class CallDetectorTests: BlinkTestCase {
 
     func testNativeClientsNeedBothAudioDirections() {
         for (id, name) in [("us.zoom.xos", "Zoom"), ("com.microsoft.teams2", "Teams"),
-                           ("com.apple.FaceTime", "FaceTime"), ("com.cisco.webex2", "Webex")] {
+                           ("com.apple.FaceTime", "FaceTime"), ("com.cisco.webex2", "Webex"),
+                           ("Cisco-Systems.Spark", "Webex"), ("com.tinyspeck.slackmacgap", "Slack"),
+                           ("com.hnc.Discord", "Discord"), ("net.whatsapp.WhatsApp", "WhatsApp"),
+                           ("net.whatsapp.WhatsApp-Desktop", "WhatsApp"),
+                           ("org.whispersystems.signal-desktop", "Signal"),
+                           ("ru.keepcoder.Telegram", "Telegram"), ("org.telegram.desktop", "Telegram"),
+                           ("com.skype.skype", "Skype")] {
             var evidence = CallEvidence()
             evidence.addAudio(bundleID: id, input: false, output: true)
             XCTAssertNil(evidence.match())
-            evidence.addAudio(bundleID: id, input: true, output: false)
-            XCTAssertEqual(evidence.match()?.service, name)
+            let muted = evidence
+            evidence.addAudio(bundleID: id + ".helper", input: true, output: false)
+            let call = evidence.match()
+            XCTAssertEqual(call?.service, name, id)
+            XCTAssertEqual(muted.match(continuing: call)?.service, name, id)
+            XCTAssertNil(CallEvidence().match(continuing: call), id)
         }
+    }
+
+    func testWebKitAudioAndSafariTitlesShareOneStableCallLabel() {
+        var evidence = CallEvidence()
+        evidence.addAudio(bundleID: "com.apple.WebKit.GPU", input: false, output: true)
+        XCTAssertNil(evidence.match())
+        let playback = evidence
+        evidence.addAudio(bundleID: "com.apple.WebKit.GPU", input: true, output: false)
+        let call = evidence.match()
+        XCTAssertEqual(call?.service, "Safari")
+        XCTAssertNil(playback.match(continuing: call))
+        evidence.addWindow(bundleID: "com.apple.Safari", title: "Meet - Example")
+        XCTAssertEqual(evidence.match()?.service, "Google Meet")
+        XCTAssertEqual(evidence.match(continuing: call)?.service, "Safari")
     }
 
     func testMutedMeetNeedsPlaybackAndAnActualMeetingTitle() {
