@@ -28,9 +28,9 @@ final class TodayStatsTests: XCTestCase {
         XCTAssertEqual(TodayStats(events: [event(.sessionCompleted, duration: 600)]).focusTimeFormatted, "10m")
     }
 
-    func testComplianceDefaultsTo100WithNoBreakOutcomes() {
+    func testNoPercentageWithNoBreakOutcomes() {
         let stats = TodayStats(events: [event(.sessionCompleted, duration: 1800)])
-        XCTAssertEqual(stats.breakCompliancePercent, 100)
+        XCTAssertNil(stats.breakCompliancePercent)
     }
 
     func testCompliancePercentFromCompletedAndSkipped() {
@@ -75,8 +75,8 @@ final class TodayStatsTests: XCTestCase {
             event(.appLaunched),  // not a session-log event → ignored
         ])
         XCTAssertEqual(entries.count, 4)
-        XCTAssertTrue(entries[0].description.contains("break triggered"))
-        XCTAssertEqual(entries[1].description, "Break completed")
+        XCTAssertEqual(entries[0].description, "25m focus recorded")
+        XCTAssertEqual(entries[1].description, "Break timer finished")
         XCTAssertEqual(entries[2].description, "Break skipped")
         XCTAssertEqual(entries[3].description, "Break snoozed")
     }

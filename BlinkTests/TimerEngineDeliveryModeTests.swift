@@ -316,3 +316,226 @@ final class TimerEngineDeliveryModeTests: BlinkTestCase {
         XCTAssertEqual(Settings.shared.watchedCalendarIdentifiers, "")
     }
 }
+
+final class PresentationAndPauseTests: BlinkTestCase {
+    private var state: AppState { .shared }
+    private var engine: TimerEngine { .shared }
+    private func count(_ type: EventType) -> Int {
+        AnalyticsService.shared.allEvents().filter { $0.type == type }.count
+    }
+
+    private func due() {
+        state.workElapsedSeconds = Settings.shared.workDurationSeconds - 1
+        engine.tick()
+    }
+
+    private func snoozeWhileSharing() {
+        due()
+        engine.snoozeBreak()
+        mockCall.callContext = .screenSharing
+        state.snoozeRemainingSeconds = 0
+        engine.tick()
+    }
+
+    func testShareAtSnoozeExpiryReturnsOnce() {
+        snoozeWhileSharing()
+        for _ in 0..<25 { engine.tick() }
+        XCTAssertFalse(state.isOverlayVisible)
+        XCTAssertTrue(state.breakDeferred)
+        XCTAssertEqual(state.breakRemainingSeconds, 300)
+        mockCall.callContext = .none
+        engine.tick()
+        XCTAssertTrue(state.isOverlayVisible)
+        XCTAssertFalse(state.breakDeferred)
+        engine.tick()
+        XCTAssertEqual(state.breakRemainingSeconds, 299)
+        XCTAssertEqual(count(.snoozeExpired), 1)
+        XCTAssertEqual(count(.breakStarted), 1)
+        XCTAssertEqual(count(.sessionCompleted), 1)
+        XCTAssertEqual(count(.breakDeferralEnded), 1)
+    }
+
+    func testHeldBreakClearsToCallWithoutSecondSession() {
+        snoozeWhileSharing()
+        mockCall.callContext = .onCall
+        engine.tick()
+        engine.tick()
+        XCTAssertEqual(count(.inCallNudgeShown), 1)
+        XCTAssertEqual(count(.sessionCompleted), 1)
+        XCTAssertFalse(state.isOverlayVisible)
+        XCTAssertEqual(state.timerState, .workRunning)
+    }
+
+    func testShareWhileDimmedFreezesBeforeFullscreenAndNeverLocks() {
+        due()
+        for _ in 0..<19 { engine.tick() }
+        XCTAssertEqual(state.breakPhase, .dimmed)
+        mockCall.callContext = .screenSharing
+        engine.sharingChanged(true)
+        XCTAssertFalse(state.isOverlayVisible)
+        mockIdle.idleTime = 310
+        for _ in 0..<310 { engine.tick() }
+        XCTAssertEqual(state.breakElapsedSeconds, 19)
+        XCTAssertEqual(mockScreenLock.lockCount, 0)
+        mockCall.callContext = .none
+        engine.tick()
+        XCTAssertFalse(state.isOverlayVisible)
+        mockIdle.idleTime = 0
+        engine.tick()
+        XCTAssertEqual(state.timerState, .workRunning)
+        XCTAssertFalse(state.isOverlayVisible)
+        XCTAssertEqual(count(.breakCompleted), 0)
+        XCTAssertEqual(count(.breakSkipped), 0)
+    }
+
+    func testHeldFullscreenReturnsAfterShortIdle() {
+        engine.startBreakNow()
+        mockCall.callContext = .screenSharing
+        engine.tick()
+        mockCall.callContext = .none
+        mockIdle.idleTime = 80
+        engine.tick()
+        XCTAssertFalse(state.isOverlayVisible)
+        mockIdle.idleTime = 0
+        engine.tick()
+        XCTAssertTrue(state.isOverlayVisible)
+        XCTAssertEqual(state.breakPhase, .fullscreen)
+    }
+
+    func testManualOverrideDoesNotReachSnoozeOrNextAutomaticBreak() {
+        mockCall.callContext = .screenSharing
+        engine.startBreakNow()
+        XCTAssertTrue(state.isOverlayVisible)
+        engine.snoozeBreak()
+        state.snoozeRemainingSeconds = 0
+        engine.tick()
+        XCTAssertFalse(state.isOverlayVisible)
+        engine.skipBreak()
+        due()
+        XCTAssertTrue(state.breakDeferred)
+        XCTAssertFalse(state.isOverlayVisible)
+        engine.togglePause()
+        engine.togglePause()
+        engine.tick()
+        XCTAssertFalse(state.isOverlayVisible)
+        engine.restartSession()
+        due()
+        XCTAssertFalse(state.isOverlayVisible)
+        XCTAssertTrue(state.breakDeferred)
+    }
+
+    func testShareDismissesAndSuppressesSmallPrompts() {
+        state.isNudgeVisible = true
+        mockCall.callContext = .screenSharing
+        for _ in 0..<500 { engine.tick() }
+        XCTAssertFalse(state.isNudgeVisible)
+        XCTAssertEqual(count(.nudgeShown), 0)
+    }
+
+    func testNotificationOnlyReturnLeavesNoWindowOrTimedCompletion() {
+        due()
+        engine.snoozeBreak()
+        Settings.shared.breakStyle = .notificationOnly
+        state.snoozeRemainingSeconds = 0
+        engine.tick()
+        XCTAssertEqual(mockNotifier.sendCount, 1)
+        XCTAssertEqual(count(.notificationRequested), 1)
+        XCTAssertFalse(state.isOverlayVisible)
+        XCTAssertEqual(count(.breakCompleted), 0)
+    }
+
+    func testManualNotificationIsLimitedToOneRequest() {
+        Settings.shared.breakStyle = .notificationOnly
+        mockCall.callContext = .screenSharing
+        engine.startBreakNow()
+        XCTAssertEqual(mockNotifier.sendCount, 1)
+        XCTAssertTrue(mockNotifier.allowedDuringShare)
+        due()
+        XCTAssertEqual(mockNotifier.sendCount, 1)
+        mockCall.callContext = .none
+        engine.tick()
+        XCTAssertEqual(mockNotifier.sendCount, 2)
+        XCTAssertFalse(mockNotifier.allowedDuringShare)
+        XCTAssertEqual(count(.breakCompleted), 0)
+    }
+
+    func testClockChoiceFollowsWallClock() throws {
+        let clock = MutableClock()
+        engine.setClock(clock)
+        defer { engine.setClock(SystemClock()) }
+        engine.pause(until: clock.now.addingTimeInterval(3600))
+        let target = try XCTUnwrap(state.pauseUntil)
+        clock.advance(by: -120)
+        engine.updatePause()
+        XCTAssertEqual(state.pauseUntil, target)
+        clock.advance(by: 3800)
+        engine.updatePause()
+        XCTAssertEqual(state.timerState, .workRunning)
+        XCTAssertNil(state.pauseUntil)
+    }
+
+    func testShareBeforeLastTickPreventsCompletion() {
+        due()
+        mockCall.callContext = .screenSharing
+        engine.startBreakNow()
+        engine.completeBreak()
+        XCTAssertTrue(state.breakDeferred)
+        XCTAssertFalse(state.isOverlayVisible)
+        XCTAssertEqual(count(.breakCompleted), 0)
+    }
+
+    func testTimedPauseUsesElapsedTimeAndRechecksSharing() {
+        let now = ContinuousClock.now
+        let clock = MutableClock()
+        engine.setClock(clock)
+        defer { engine.setClock(SystemClock()) }
+        state.workElapsedSeconds = 1499
+        engine.pause(for: .seconds(900), now: now)
+        clock.advance(by: 7200)
+        engine.updatePause(now: now.advanced(by: .seconds(60)))
+        XCTAssertEqual(state.timerState, .workPaused)
+        XCTAssertEqual(state.pauseUntil, clock.now.addingTimeInterval(840))
+        mockCall.callContext = .screenSharing
+        engine.updatePause(now: now.advanced(by: .seconds(1200)))
+        XCTAssertNil(state.pauseUntil)
+        engine.tick()
+        XCTAssertTrue(state.breakDeferred)
+        XCTAssertFalse(state.isOverlayVisible)
+    }
+
+    func testLongIdleDuringTimedPauseStartsFreshOnReturn() {
+        let start = ContinuousClock.now
+        state.workElapsedSeconds = 1499
+        engine.pause(for: .seconds(900), now: start)
+        mockIdle.idleTime = 420
+        engine.updatePause(now: start.advanced(by: .seconds(901)))
+        mockIdle.idleTime = 0
+        engine.tick()
+        XCTAssertEqual(state.workElapsedSeconds, 1)
+        XCTAssertFalse(state.isOverlayVisible)
+    }
+
+    func testManualResumeAndRestartCancelOldDeadline() {
+        let now = ContinuousClock.now
+        engine.pause(for: .seconds(60), now: now)
+        engine.togglePause()
+        XCTAssertNil(state.pauseUntil)
+        engine.togglePause()
+        engine.updatePause(now: now.advanced(by: .seconds(120)))
+        XCTAssertEqual(state.timerState, .workPaused)
+        engine.pause(for: .seconds(60), now: now)
+        engine.restartSession()
+        XCTAssertNil(state.pauseUntil)
+        engine.togglePause()
+        engine.updatePause(now: now.advanced(by: .seconds(120)))
+        XCTAssertEqual(state.timerState, .workPaused)
+    }
+
+    func testClockChoiceRollsIntoTomorrow() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let now = calendar.date(from: DateComponents(year: 2026, month: 12, day: 21, hour: 23, minute: 55))!
+        let choice = calendar.startOfDay(for: now).addingTimeInterval(300)
+        XCTAssertEqual(TimerEngine.nextPauseEnd(choice, after: now, calendar: calendar).timeIntervalSince(now), 600)
+    }
+}

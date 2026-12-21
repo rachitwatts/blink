@@ -6,9 +6,9 @@ final class WeeklySummaryService: NSObject {
 
     static let shared = WeeklySummaryService()
 
-    private static let notificationIdentifier = "blink-weekly-summary"
-    private static let categoryIdentifier = "BLINK_WEEKLY_SUMMARY"
-    private static let viewDashboardActionIdentifier = "VIEW_DASHBOARD"
+    nonisolated private static let notificationIdentifier = "blink-weekly-summary"
+    nonisolated private static let categoryIdentifier = "BLINK_WEEKLY_SUMMARY"
+    nonisolated private static let viewDashboardActionIdentifier = "VIEW_DASHBOARD"
 
     private override init() {
         super.init()
@@ -33,6 +33,7 @@ final class WeeklySummaryService: NSObject {
         center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
             guard granted else { return }
             Task { @MainActor in
+                guard Settings.shared.weeklySummaryEnabled else { return }
                 self.scheduleNextNotification()
             }
         }
@@ -50,7 +51,7 @@ final class WeeklySummaryService: NSObject {
 
         let content = UNMutableNotificationContent()
         content.title = "Blink Weekly Summary"
-        content.body = "Your weekly eye health summary is ready. Tap to view your insights."
+        content.body = Self.reminderText
         content.sound = .default
         content.categoryIdentifier = Self.categoryIdentifier
 
@@ -75,7 +76,7 @@ final class WeeklySummaryService: NSObject {
     private func registerNotificationCategory() {
         let viewAction = UNNotificationAction(
             identifier: Self.viewDashboardActionIdentifier,
-            title: "View Dashboard",
+            title: "View Week",
             options: [.foreground]
         )
 
@@ -93,109 +94,19 @@ final class WeeklySummaryService: NSObject {
         }
     }
 
-    // MARK: - Insight Composition
-
-    private func composeInsightBody() -> String {
-        let calendar = Calendar.current
-        let now = Date()
-        guard let weekAgo = calendar.date(byAdding: .day, value: -7, to: now) else {
-            return "Tap to view your weekly eye health summary."
-        }
-
-        let events = AnalyticsService.shared.eventsForDateRange(from: weekAgo, to: now)
-        let metrics = EyeHealthCalculator.calculate(from: events)
-
-        let twoWeeksAgo = calendar.date(byAdding: .day, value: -14, to: now)!
-        let previousEvents = AnalyticsService.shared.eventsForDateRange(from: twoWeeksAgo, to: weekAgo)
-        let insights = EyeHealthAnalyzer.analyze(
-            events: events,
-            settings: Settings.shared,
-            scope: .week,
-            previousPeriodEvents: previousEvents
-        )
-
-        return Self.summaryBody(metrics: metrics, insights: insights)
-    }
-
-    /// Pure message-selection from the week's metrics + insights.
-    /// Extracted so the threshold/branch logic is unit-testable without
-    /// notifications or the analytics store.
-    static func summaryBody(metrics: EyeHealthMetrics, insights: [EyeHealthInsight]) -> String {
-        guard metrics.breaksCompleted + metrics.breaksSkipped > 0 else {
-            return "No break data this week. Open Blink and let it run during your work sessions!"
-        }
-
-        let compliancePct = Int(metrics.breakCompliance * 100)
-
-        if compliancePct >= 95 {
-            return celebrationMessage(metrics: metrics)
-        }
-
-        if let topInsight = insights.first(where: { $0.category == .pattern }) {
-            let suggestion = insights.first(where: { $0.id == topInsight.id + "_suggestion" })
-            if let suggestion {
-                return "\(topInsight.description) \(suggestion.description)"
-            }
-            return topInsight.description
-        }
-
-        return summaryFallback(metrics: metrics, compliancePct: compliancePct)
-    }
-
-    static func celebrationMessage(metrics: EyeHealthMetrics) -> String {
-        let pct = Int(metrics.breakCompliance * 100)
-        let grade = metrics.grade
-
-        if grade == "A+" {
-            return "Perfect week! You completed \(pct)% of breaks with an A+ grade. Keep it up!"
-        }
-        return "Great week! You completed \(pct)% of breaks — grade: \(grade). Your eyes thank you."
-    }
-
-    static func summaryFallback(metrics: EyeHealthMetrics, compliancePct: Int) -> String {
-        let grade = metrics.grade
-        if compliancePct >= 80 {
-            return "Solid week — \(compliancePct)% break compliance (grade: \(grade)). Can you hit 90% next week?"
-        }
-        if compliancePct >= 50 {
-            return "You completed \(compliancePct)% of breaks this week (grade: \(grade)). Try completing one more break each day."
-        }
-        return "You skipped most breaks this week (\(compliancePct)% compliance). Even a 30-second break helps — try taking the next one."
-    }
+    static let reminderText = "Open Week to see your focus time, breaks and reminders for the previous seven days."
 }
 
-// MARK: - UNUserNotificationCenterDelegate
-
 extension WeeklySummaryService: UNUserNotificationCenterDelegate {
-
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
-        guard notification.request.identifier == Self.notificationIdentifier else {
-            completionHandler([.banner, .sound])
-            return
-        }
-
+        let manual = notification.request.identifier.hasPrefix("blink-manual-")
         Task { @MainActor in
-            center.removeDeliveredNotifications(withIdentifiers: [Self.notificationIdentifier])
-
-            let content = UNMutableNotificationContent()
-            content.title = "Blink Weekly Summary"
-            content.body = self.composeInsightBody()
-            content.sound = .default
-            content.categoryIdentifier = Self.categoryIdentifier
-
-            let request = UNNotificationRequest(
-                identifier: Self.notificationIdentifier + "-fresh",
-                content: content,
-                trigger: nil
-            )
-            try? await center.add(request)
+            completionHandler(!manual && CallDetector.shared.isScreenSharing ? [] : [.banner, .sound])
         }
-
-        completionHandler([])
     }
 
     nonisolated func userNotificationCenter(
@@ -209,14 +120,14 @@ extension WeeklySummaryService: UNUserNotificationCenterDelegate {
             return
         }
 
+        let deliveryDate = response.notification.date
         let actionId = response.actionIdentifier
         let shouldOpenDashboard = actionId == UNNotificationDefaultActionIdentifier
             || actionId == Self.viewDashboardActionIdentifier
 
         Task { @MainActor in
             if shouldOpenDashboard {
-                let result = BlinkActions.execute(.dashboard)
-                print("[WeeklySummaryService] Notification tapped -> \(result.message)")
+                DashboardWindowController.shared.showDashboard(tab: .week, weekEndingBefore: deliveryDate)
             }
         }
 

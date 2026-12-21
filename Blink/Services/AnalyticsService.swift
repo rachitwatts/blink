@@ -14,7 +14,8 @@ struct TodaySummary {
 /// surface to the user. The service must be configured with a ModelContainer
 /// before any events can be persisted (see `BlinkApp.init`).
 @MainActor
-final class AnalyticsService {
+final class AnalyticsService: ObservableObject {
+    @Published private(set) var revision = 0
     static let shared = AnalyticsService()
 
     private var modelContainer: ModelContainer?
@@ -45,6 +46,10 @@ final class AnalyticsService {
             durationSeconds: elapsed,
             reason: reason
         ))
+    }
+
+    func recordNotificationRequest() {
+        record(SessionEvent(eventType: .notificationRequested))
     }
 
     func recordBreakStarted(trigger: String, configuredDuration: Int) {
@@ -273,6 +278,7 @@ final class AnalyticsService {
         }
 
         try context.save()
+        revision += 1
         print("[AnalyticsService] All analytics data reset")
     }
 
@@ -311,6 +317,7 @@ final class AnalyticsService {
         context.insert(event)
         do {
             try context.save()
+            revision += 1
         } catch {
             print("[AnalyticsService] Failed to save event: \(error)")
         }

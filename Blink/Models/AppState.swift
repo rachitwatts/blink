@@ -41,11 +41,9 @@ final class AppState: ObservableObject {
     /// Whether the settings window is currently shown
     @Published var isSettingsVisible: Bool = false
 
-    /// Whether the menu bar is flashing the eye health score
-    @Published var showingScore: Bool = false
-
-    /// Cached eye health grade for score flash (set when flash starts)
-    @Published var scoreFlashGrade: String = "—"
+    @Published var pauseUntil: Date?
+    @Published var waitingForInput = false
+    @Published var sharingScreen = false
 
     // MARK: - Nudge State
 
@@ -103,12 +101,14 @@ final class AppState: ObservableObject {
 
     /// Full menu bar title including pause indicator
     var menuBarTitle: String {
-        if breakDeferred {
+        if breakDeferred && timerState != .workPaused {
             return "⏳ \(displayTime)"
         }
         switch timerState {
         case .workPaused:
             return "⏸ \(displayTime)"
+        case .snoozeRunning: return "☾ \(displayTime)"
+        case .breakRunning: return "◷ \(displayTime)"
         default:
             return displayTime
         }
@@ -145,8 +145,9 @@ final class AppState: ObservableObject {
         breakPhase = .floating
         breakElapsedSeconds = 0
         isSettingsVisible = false
-        showingScore = false
-        scoreFlashGrade = "—"
+        pauseUntil = nil
+        waitingForInput = false
+        sharingScreen = false
         isNudgeVisible = false
         activeNudgeType = nil
         nudgesPausedForSession = false

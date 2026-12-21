@@ -43,7 +43,7 @@ enum BlinkActions {
                 )
             }
             engine.startBreakNow()
-            return BlinkActionResult(success: true, message: "Break started")
+            return BlinkActionResult(success: true, message: appState.timerState == .breakRunning ? "Break started" : "Reminder requested")
 
         case .snooze:
             guard appState.timerState == .breakRunning else {

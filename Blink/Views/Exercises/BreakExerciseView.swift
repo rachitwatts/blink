@@ -2,43 +2,28 @@ import SwiftUI
 
 struct BreakExerciseView: View {
     let exercise: BreakExercise
-    @State private var appeared = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var compact = false
+    var short = false
 
     var body: some View {
-        VStack(spacing: 24) {
-            // Exercise title with category icon
-            HStack(spacing: 8) {
-                Image(systemName: exercise.sfSymbol)
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundColor(.white.opacity(0.5))
-
-                Text(exercise.title)
-                    .font(.system(size: 15, weight: .semibold, design: .rounded))
-                    .foregroundColor(.white.opacity(0.6))
+        VStack(spacing: compact ? 4 : (short ? 10 : 20)) {
+            if !compact {
+                Label(exercise.title, systemImage: exercise.sfSymbol)
+                    .font(.system(size: 16, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.86))
             }
-            .opacity(appeared ? 1 : 0)
-            .offset(y: appeared ? 0 : -8)
-
-            // Animation
             animationView
-                .opacity(appeared ? 1 : 0)
-                .scaleEffect(appeared ? 1 : 0.9)
-
-            // Instruction text
+                .frame(width: 180, height: 180)
+                .scaleEffect(compact ? 0.47 : (short ? 0.74 : 1))
+                .frame(width: compact ? 86 : 180, height: compact ? 86 : (short ? 134 : 180))
+                .accessibilityHidden(true)
             Text(exercise.instruction)
-                .font(.system(size: 20, weight: .regular))
-                .foregroundColor(.white.opacity(0.7))
+                .font(.system(size: compact ? 14 : 20, weight: .medium))
+                .foregroundStyle(.white.opacity(0.9))
                 .multilineTextAlignment(.center)
-                .lineSpacing(4)
-                .frame(maxWidth: 400)
-                .opacity(appeared ? 1 : 0)
-                .offset(y: appeared ? 0 : 8)
-        }
-        .onAppear {
-            withAnimation(reduceMotion ? .none : .easeOut(duration: 0.8)) {
-                appeared = true
-            }
+                .frame(maxWidth: compact ? 352 : 520)
+                .fixedSize(horizontal: false, vertical: true)
+                .layoutPriority(1)
         }
     }
 

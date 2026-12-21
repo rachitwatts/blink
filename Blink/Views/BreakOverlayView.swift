@@ -18,54 +18,23 @@ struct BreakOverlayView: View {
     /// Shared app state - provides breakRemainingSeconds for countdown display
     @ObservedObject private var appState = AppState.shared
 
-    /// Track last Esc press time for double-Esc detection
-    @State private var lastEscTime: Date? = nil
-
-    /// Window for double-Esc detection (500ms)
-    private let doubleEscWindow: TimeInterval = 0.5
-
-    /// Respect user's reduce motion preference
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    // MARK: - Body
-
     var body: some View {
-        ZStack {
-            // Background: Dark gradient
-            backgroundGradient
-
-            // Content: three equal zones — timer / exercise / buttons
-            VStack(spacing: 0) {
-                // Top zone: countdown timer
-                VStack {
-                    Spacer()
-                    countdownTimerView
-                    Spacer()
-                }
-                .frame(maxHeight: .infinity)
-
-                // Center zone: exercise content
-                VStack {
-                    Spacer()
-                    breakContent
-                    Spacer()
-                }
-                .frame(maxHeight: .infinity)
-
-                // Bottom zone: buttons and hints
-                VStack(spacing: 16) {
-                    Spacer()
-                    buttonRow
-                    hintText
-                    Spacer()
-                        .frame(height: 48)
-                }
-                .frame(maxHeight: .infinity)
+        GeometryReader { geometry in
+            let short = geometry.size.height < 760
+            VStack(spacing: short ? 12 : 22) {
+                Spacer(minLength: 0)
+                countdownTimerView
+                Spacer(minLength: 0)
+                breakContent(short: short)
+                Spacer(minLength: 0)
+                Spacer(minLength: 0)
+                buttonRow
+                hintText
             }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onReceive(NotificationCenter.default.publisher(for: .breakOverlayEscPressed)) { _ in
-            handleEscKey()
+            .padding(.horizontal, 20)
+            .padding(.vertical, short ? 20 : 44)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(backgroundGradient)
         }
     }
 
@@ -111,11 +80,11 @@ struct BreakOverlayView: View {
     // MARK: - Break Content
 
     @ViewBuilder
-    private var breakContent: some View {
+    private func breakContent(short: Bool) -> some View {
         switch Settings.shared.breakContentMode {
         case .guided:
             if let exercise = appState.activeBreakExercise {
-                BreakExerciseView(exercise: exercise)
+                BreakExerciseView(exercise: exercise, short: short)
             }
         case .staticMessage:
             Text("Look away. Blink. Breathe.")
@@ -140,7 +109,7 @@ struct BreakOverlayView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "moon.zzz")
                         .font(.system(size: 14, weight: .semibold))
-                    Text("Snooze")
+                    Text("Snooze \(Settings.shared.snoozeDurationMinutes) min")
                         .font(.system(size: 14, weight: .semibold))
                 }
                 .foregroundColor(.white)
@@ -150,8 +119,8 @@ struct BreakOverlayView: View {
                 .cornerRadius(8)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Snooze for 5 minutes")
-            .accessibilityHint("Hides overlay temporarily, will return after 5 minutes")
+            .accessibilityLabel("Snooze for \(Settings.shared.snoozeDurationMinutes) minutes")
+            .accessibilityHint("Postpones this break")
 
             // Skip button
             Button(action: {
@@ -178,9 +147,9 @@ struct BreakOverlayView: View {
     // MARK: - Hints
 
     private var hintText: some View {
-        Text("Esc = Snooze  •  Esc Esc = Skip")
+        Text("Esc to snooze  •  Esc twice to skip")
             .font(.system(size: 13))
-            .foregroundColor(.white.opacity(0.4))
+            .foregroundColor(.white.opacity(0.8))
     }
 
     // MARK: - Actions
@@ -195,37 +164,6 @@ struct BreakOverlayView: View {
         TimerEngine.shared.skipBreak()
     }
 
-    /// Handle Esc key press - implements double-Esc detection
-    func handleEscKey() {
-        let now = Date()
-
-        if let lastTime = lastEscTime,
-            now.timeIntervalSince(lastTime) < doubleEscWindow
-        {
-            // Double Esc detected - Skip
-            print("[BreakOverlay] Double Esc detected, skipping")
-            lastEscTime = nil
-            performSkip()
-        } else {
-            // First Esc - wait for potential second
-            print("[BreakOverlay] First Esc detected, waiting for second...")
-            lastEscTime = now
-
-            // After the window passes, if no second Esc, snooze
-            DispatchQueue.main.asyncAfter(deadline: .now() + doubleEscWindow) { [self] in
-                // Check if lastEscTime is still our time (no second Esc came)
-                if let storedTime = lastEscTime, storedTime == now {
-                    print("[BreakOverlay] No second Esc, snoozing")
-                    lastEscTime = nil
-                    performSnooze()
-                }
-            }
-        }
-    }
-
-    // MARK: - Helpers
-
-    /// Format seconds as "m:ss" for display
     private func formatTime(_ totalSeconds: Int) -> String {
         let minutes = totalSeconds / 60
         let seconds = totalSeconds % 60

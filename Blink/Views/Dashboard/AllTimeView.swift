@@ -3,7 +3,7 @@ import SwiftUI
 struct AllTimeView: View {
     @State private var totalFocusSeconds = 0
     @State private var totalSessions = 0
-    @State private var overallCompliance = 0
+    @ObservedObject private var service = AnalyticsService.shared
     @State private var heatmapDays: [HeatmapDay] = []
     @State private var heatmapMode: HeatmapMode = .sessions
     @State private var firstEventDate: Date?
@@ -11,13 +11,14 @@ struct AllTimeView: View {
     @State private var bestStreak = 0
     @State private var bestDaySeconds = 0
     @State private var bestDayDate: Date?
-    @State private var eyeHealthMetrics: EyeHealthMetrics?
-    @State private var showEyeHealthDeepDive = false
     @State private var allTimeEvents: [SessionEvent] = []
-    @State private var prevPeriodEvents: [SessionEvent] = []
 
     var body: some View {
-        if totalSessions == 0 && totalFocusSeconds == 0 {
+        content.onAppear { loadData() }.onChange(of: service.revision) { loadData() }
+    }
+
+    @ViewBuilder private var content: some View {
+        if !TodayStats(events: allTimeEvents).hasRecords {
             VStack(spacing: 12) {
                 Image(systemName: "chart.bar.xaxis")
                     .font(.system(size: 48))
@@ -30,9 +31,7 @@ struct AllTimeView: View {
                     .multilineTextAlignment(.center)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .onAppear {
-                loadData()
-            }
+
         } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
@@ -46,38 +45,8 @@ struct AllTimeView: View {
                             .fontWeight(.semibold)
                     }
 
-                    HStack(spacing: 12) {
-                        StatCardView(
-                            value: formatDurationLong(totalFocusSeconds),
-                            label: "Focused",
-                            sublabel: "Lifetime"
-                        )
-                        StatCardView(
-                            value: "\(totalSessions)",
-                            label: "Sessions",
-                            sublabel: "Completed"
-                        )
-                        StatCardView(
-                            value: "\(overallCompliance)%",
-                            label: "Break",
-                            sublabel: "Compliance"
-                        )
-                        Button(action: { showEyeHealthDeepDive = true }) {
-                            StatCardView(
-                                value: eyeHealthMetrics?.grade ?? "\u{2014}",
-                                label: "Eye",
-                                sublabel: "Health"
-                            )
-                            .overlay(alignment: .topTrailing) {
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 8, weight: .semibold))
-                                    .foregroundColor(.secondary)
-                                    .padding(6)
-                            }
-                        }
-                        .buttonStyle(.plain)
-                    }
-
+                    HistorySummary(stats: TodayStats(events: allTimeEvents))
+                    Text("\(totalSessions) work sessions").foregroundStyle(.secondary)
                     HeatmapView(days: heatmapDays, mode: $heatmapMode)
 
                     VStack(alignment: .leading, spacing: 8) {
@@ -85,7 +54,7 @@ struct AllTimeView: View {
                             .font(.headline)
 
                         if let bestDate = bestDayDate {
-                            Text("Best Day: \(formatDuration(bestDaySeconds)) (\(bestDate, format: .dateTime.month().day()))")
+                            Text("Longest focus time: \(formatDuration(bestDaySeconds)) (\(bestDate, format: .dateTime.month().day()))")
                                 .font(.callout)
                                 .foregroundColor(.secondary)
                         }
@@ -114,12 +83,7 @@ struct AllTimeView: View {
                 }
                 .padding(20)
             }
-            .onAppear {
-                loadData()
-            }
-            .sheet(isPresented: $showEyeHealthDeepDive) {
-                EyeHealthDeepDiveView(events: allTimeEvents, scope: .allTime, previousPeriodEvents: prevPeriodEvents)
-            }
+
         }
     }
 
@@ -127,24 +91,15 @@ struct AllTimeView: View {
         let allEvents = AnalyticsService.shared.allEvents()
         allTimeEvents = allEvents
 
-        // For declining-compliance: previous = 30-60 days ago (current = last 30 days, split by analyzer)
-        let calendar = Calendar.current
-        let now = Date()
-        let thirtyDaysAgo = calendar.date(byAdding: .day, value: -30, to: now)!
-        let sixtyDaysAgo = calendar.date(byAdding: .day, value: -60, to: now)!
-        prevPeriodEvents = allEvents.filter { $0.timestamp >= sixtyDaysAgo && $0.timestamp < thirtyDaysAgo }
-
         guard !allEvents.isEmpty else {
             totalFocusSeconds = 0
             totalSessions = 0
-            overallCompliance = 0
             heatmapDays = []
             firstEventDate = nil
             currentStreak = 0
             bestStreak = 0
             bestDaySeconds = 0
             bestDayDate = nil
-            eyeHealthMetrics = nil
             return
         }
 
@@ -156,13 +111,6 @@ struct AllTimeView: View {
             .reduce(0, +)
 
         totalSessions = allEvents.filter { $0.type == .sessionCompleted }.count
-
-        let breaksCompleted = allEvents.filter { $0.type == .breakCompleted }.count
-        let breaksSkipped = allEvents.filter { $0.type == .breakSkipped }.count
-        let totalBreaks = breaksCompleted + breaksSkipped
-        overallCompliance = totalBreaks > 0 ? Int((Double(breaksCompleted) / Double(totalBreaks)) * 100) : 100
-
-        eyeHealthMetrics = EyeHealthCalculator.calculate(from: allEvents)
 
         buildHeatmapData(from: allEvents)
         calculateStreaksAndBestDay(from: allEvents)
@@ -183,7 +131,7 @@ struct AllTimeView: View {
             }
         }
 
-        // Build last 90 days of heatmap with per-day eye health grades
+        // Build last 90 days of heatmap with daily counts
         let today = calendar.startOfDay(for: Date())
         var days: [HeatmapDay] = []
 
@@ -191,21 +139,8 @@ struct AllTimeView: View {
             guard let date = calendar.date(byAdding: .day, value: -dayOffset, to: today) else { continue }
             let sessionCount = daySessionCounts[date] ?? 0
 
-            // Calculate eye health grade only for days with session/break activity
-            let eventsForDay = dayEvents[date] ?? []
-            let hasActivity = eventsForDay.contains { $0.type == .sessionCompleted || $0.type == .breakCompleted || $0.type == .breakSkipped }
-            let grade: String?
-            if hasActivity {
-                grade = EyeHealthCalculator.calculate(from: eventsForDay).grade
-            } else {
-                grade = nil
-            }
-
-            days.append(HeatmapDay(
-                date: date,
-                value: sessionCount,
-                eyeHealthGrade: grade
-            ))
+            let finished = TodayStats(events: dayEvents[date] ?? []).breaksCompleted
+            days.append(HeatmapDay(date: date, value: sessionCount, finished: finished))
         }
 
         heatmapDays = days
@@ -279,11 +214,4 @@ struct AllTimeView: View {
         return "\(minutes)m"
     }
 
-    private func formatDurationLong(_ seconds: Int) -> String {
-        let hours = seconds / 3600
-        if hours >= 100 {
-            return "\(hours)h"
-        }
-        return formatDuration(seconds)
-    }
 }

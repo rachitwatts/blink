@@ -37,8 +37,8 @@ struct TimelineView: View {
 
                     // Segments
                     ForEach(segments) { segment in
-                        let startOffset = segment.startTime.timeIntervalSince(dayStart)
-                        let duration = segment.endTime.timeIntervalSince(segment.startTime)
+                        let startOffset = max(0, segment.startTime.timeIntervalSince(dayStart))
+                        let duration = min(dayEnd, segment.endTime).timeIntervalSince(max(dayStart, segment.startTime))
                         let xPosition = (startOffset / totalSeconds) * geometry.size.width
                         let width = (duration / totalSeconds) * geometry.size.width
 
@@ -55,7 +55,7 @@ struct TimelineView: View {
             HStack(spacing: 16) {
                 LegendItem(color: .blue, label: "Focus")
                 LegendItem(color: .green.opacity(0.6), label: "Break")
-                LegendItem(color: Color.platformSeparator, label: "Idle")
+                LegendItem(color: Color.platformSeparator, label: "No record")
             }
             .font(.caption2)
         }

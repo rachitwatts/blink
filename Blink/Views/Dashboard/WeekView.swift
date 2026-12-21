@@ -1,252 +1,181 @@
 import SwiftUI
-import Charts
 
-/// Daily statistics for a single day in the week view
-struct DailyStats: Identifiable {
-    let id = UUID()
-    let date: Date
-    let focusSeconds: Int
-    let sessionsCompleted: Int
-    let breakCompliance: Double  // 0.0 to 1.0
-    let totalBreaks: Int
-    let isWeekend: Bool
+/// Half-open dates keep midnight events in exactly one local day.
+struct HistoryPeriod {
+    let interval: DateInterval
+    let calendar: Calendar
+
+    init(endingBefore date: Date, days: Int = 7, calendar: Calendar = .current) {
+        self.calendar = calendar
+        let end = calendar.startOfDay(for: date)
+        let start = calendar.date(byAdding: .day, value: -days, to: end)!
+        interval = DateInterval(start: start, end: end)
+    }
+
+    var dates: [Date] {
+        var date = interval.start
+        var result: [Date] = []
+        while date < interval.end {
+            result.append(date)
+            date = calendar.date(byAdding: .day, value: 1, to: date)!
+        }
+        return result
+    }
+
+    func contains(_ event: SessionEvent) -> Bool {
+        event.timestamp >= interval.start && event.timestamp < interval.end
+    }
+
+    var title: String {
+        let format = Date.FormatStyle().month(.abbreviated).day().year()
+        return interval.start.formatted(format) + " – " + interval.end.addingTimeInterval(-1).formatted(format)
+    }
 }
 
-/// Week tab content for the analytics dashboard
-///
-/// Shows the last 7 days with a daily focus time bar chart,
-/// break compliance line chart, summary stat cards, and text insights.
-/// Weekend days are visually dimmed in the bar chart.
-struct WeekView: View {
-    @State private var dailyStats: [DailyStats] = []
-    @State private var eyeHealthMetrics: EyeHealthMetrics?
-    @State private var showEyeHealthDeepDive = false
-    @State private var weekEvents: [SessionEvent] = []
-    @State private var prevPeriodEvents: [SessionEvent] = []
-
-    // MARK: - Computed Stats
-
-    private var totalFocusSeconds: Int {
-        dailyStats.map(\.focusSeconds).reduce(0, +)
-    }
-
-    private var totalSessions: Int {
-        dailyStats.map(\.sessionsCompleted).reduce(0, +)
-    }
-
-    private var overallCompliance: Int {
-        let daysWithBreaks = dailyStats.filter { $0.totalBreaks > 0 }
-        guard !daysWithBreaks.isEmpty else { return 100 }
-        let avg = daysWithBreaks.map(\.breakCompliance).reduce(0, +) / Double(daysWithBreaks.count)
-        return Int(avg * 100)
-    }
-
-    private var weekdayStats: [DailyStats] {
-        dailyStats.filter { !$0.isWeekend }
-    }
-
-    private var avgWeekdayFocusSeconds: Int {
-        let weekdays = weekdayStats
-        guard !weekdays.isEmpty else { return 0 }
-        return weekdays.map(\.focusSeconds).reduce(0, +) / weekdays.count
-    }
-
-    private var mostProductiveDay: DailyStats? {
-        dailyStats.max(by: { $0.focusSeconds < $1.focusSeconds })
-    }
-
-    // MARK: - Body
+struct HistorySummary: View {
+    let stats: TodayStats
 
     var body: some View {
-        if dailyStats.allSatisfy({ $0.focusSeconds == 0 }) && !dailyStats.isEmpty {
-            VStack(spacing: 12) {
-                Image(systemName: "chart.bar.xaxis")
-                    .font(.system(size: 48))
-                    .foregroundColor(.secondary)
-                Text("No Data This Week")
-                    .font(.headline)
-                Text("Use Blink for a few days to see weekly trends.")
-                    .font(.body)
-                    .foregroundColor(.secondary)
-                    .multilineTextAlignment(.center)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                metric(stats.focusTimeFormatted, "Focus")
+                metric("\(stats.breaksCompleted)", "Timers finished")
+                metric("\(stats.breaksSkipped)", "Skipped")
+                metric("\(stats.snoozeTaps)", "Snooze taps")
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .onAppear { loadData() }
-        } else {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    // Header
-                    Text("Last 7 Days")
-                        .font(.title2)
-                        .fontWeight(.semibold)
+            Divider()
+            HStack(spacing: 20) {
+                Label(stats.callReminders == 1 ? "1 call reminder" : "\(stats.callReminders) call reminders", systemImage: "phone")
+                Label(stats.notificationRequests == 1 ? "1 notification request" : "\(stats.notificationRequests) notification requests", systemImage: "bell")
+            }.foregroundStyle(.secondary).font(.callout)
+        }
+        .padding(16)
+        .background(Color.accentColor.opacity(0.065), in: RoundedRectangle(cornerRadius: 14))
+    }
 
-                    // Stat cards
-                    HStack(spacing: 12) {
-                        StatCardView(
-                            value: formatDuration(totalFocusSeconds),
-                            label: "Total Focus",
-                            sublabel: "Time"
-                        )
-                        StatCardView(
-                            value: "\(totalSessions)",
-                            label: "Sessions",
-                            sublabel: "Completed"
-                        )
-                        StatCardView(
-                            value: "\(overallCompliance)%",
-                            label: "Break",
-                            sublabel: "Compliance"
-                        )
-                        Button(action: { showEyeHealthDeepDive = true }) {
-                            StatCardView(
-                                value: eyeHealthMetrics?.grade ?? "\u{2014}",
-                                label: "Eye",
-                                sublabel: "Health"
-                            )
-                            .overlay(alignment: .topTrailing) {
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 8, weight: .semibold))
-                                    .foregroundColor(.secondary)
-                                    .padding(6)
-                            }
-                        }
-                        .buttonStyle(.plain)
-                    }
+    private func metric(_ value: String, _ name: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(value).font(.title2.weight(.semibold)).monospacedDigit()
+            Text(name).font(.callout).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+}
 
-                    // Daily focus time bar chart
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Daily Focus Time")
-                            .font(.headline)
+struct WeekView: View {
+    var endingBefore: Date?
+    @State private var events: [SessionEvent] = []
+    @State private var now = Date()
+    @ObservedObject private var service = AnalyticsService.shared
 
-                        Chart(dailyStats) { day in
-                            BarMark(
-                                x: .value("Focus", day.focusSeconds / 60),
-                                y: .value("Day", day.date, unit: .day)
-                            )
-                            .foregroundStyle(day.isWeekend ? Color.gray.opacity(0.5) : Color.blue)
-                        }
-                        .chartXAxisLabel("Minutes")
-                        .frame(height: 200)
-                    }
+    private var period: HistoryPeriod { HistoryPeriod(endingBefore: endingBefore ?? now) }
 
-                    // Break compliance line chart
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Break Compliance")
-                            .font(.headline)
+    var body: some View {
+        ScrollView {
+            WeekReport(period: period, events: events).padding(20)
+        }
+        .onAppear { reload() }
+        .onChange(of: service.revision) { reload() }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in reload() }
+    }
 
-                        Chart(dailyStats.filter { $0.totalBreaks > 0 }) { day in
-                            LineMark(
-                                x: .value("Day", day.date, unit: .day),
-                                y: .value("Compliance", day.breakCompliance * 100)
-                            )
-                            .foregroundStyle(Color.green)
+    private func reload() {
+        now = Date()
+        events = service.eventsForDateRange(from: period.interval.start, to: period.interval.end)
+    }
+}
 
-                            PointMark(
-                                x: .value("Day", day.date, unit: .day),
-                                y: .value("Compliance", day.breakCompliance * 100)
-                            )
-                            .foregroundStyle(Color.green)
-                        }
-                        .chartYAxisLabel("%")
-                        .chartYScale(domain: 0...100)
-                        .frame(height: 150)
-                    }
+struct WeekReport: View {
+    let period: HistoryPeriod
+    let totals: TodayStats
+    let days: [Day]
+    @State private var selection: Date?
 
-                    // Insights
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Insights")
-                            .font(.headline)
+    struct Day: Identifiable {
+        let id: Date
+        let events: [SessionEvent]
+        let stats: TodayStats
+    }
 
-                        if let best = mostProductiveDay, best.focusSeconds > 0 {
-                            let dayName = best.date.formatted(.dateTime.weekday(.wide))
-                            Text("Most productive day: \(dayName) with \(formatDuration(best.focusSeconds))")
-                                .font(.subheadline)
-                                .foregroundColor(.secondary)
-                        }
+    init(period: HistoryPeriod, events: [SessionEvent]) {
+        self.period = period
+        let included = events.filter(period.contains)
+        totals = TodayStats(events: included)
+        let groups = Dictionary(grouping: included) { period.calendar.startOfDay(for: $0.timestamp) }
+        days = period.dates.map { date in
+            let rows = groups[date] ?? []
+            return Day(id: date, events: rows, stats: TodayStats(events: rows))
+        }
+    }
 
-                        if avgWeekdayFocusSeconds > 0 {
-                            Text("Avg weekday focus: \(formatDuration(avgWeekdayFocusSeconds))")
-                                .font(.subheadline)
-                                .foregroundColor(.secondary)
-                        }
-
-                        if dailyStats.allSatisfy({ $0.focusSeconds == 0 }) {
-                            Text("No focus sessions recorded this week.")
-                                .font(.subheadline)
-                                .foregroundColor(.secondary)
-                        }
-                    }
-
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(period.title).font(.title2.weight(.semibold))
+                Spacer()
+                Text(totals.result).foregroundStyle(.secondary)
+            }
+            HistorySummary(stats: totals)
+            if !totals.hasRecords {
+                Text("No activity recorded for these dates.")
+                    .foregroundStyle(.secondary)
+            }
+            VStack(spacing: 0) {
+                HStack {
+                    Text("Day").frame(width: 106, alignment: .leading)
+                    Text("Focus")
                     Spacer()
+                    Text("Timed breaks").frame(width: 140, alignment: .leading)
+                    Text("Snooze taps").frame(width: 82, alignment: .trailing)
+                    Color.clear.frame(width: 12, height: 1)
+                }.font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                .padding(.bottom, 7)
+                ForEach(days) { day in
+                    Divider()
+                    Button {
+                        selection = selection == day.id ? nil : day.id
+                    } label: {
+                        row(day)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!day.stats.hasRecords)
+                    .accessibilityHint(day.stats.hasRecords ? "Show or hide the day’s records" : "")
+                    if selection == day.id && day.stats.hasRecords {
+                        SessionLogView(entries: TodayStats.sessionLogEntries(from: day.events))
+                    }
                 }
-                .padding(20)
             }
-            .onAppear { loadData() }
-            .sheet(isPresented: $showEyeHealthDeepDive) {
-                EyeHealthDeepDiveView(events: weekEvents, scope: .week, previousPeriodEvents: prevPeriodEvents)
+            if totals.hasRecords {
+                Text("Select a day for details. Snooze taps can repeat on the same break.")
+                    .font(.callout).foregroundStyle(.secondary)
             }
         }
     }
 
-    // MARK: - Data Loading
-
-    private func loadData() {
-        let calendar = Calendar.current
-        let today = calendar.startOfDay(for: Date())
-        var stats: [DailyStats] = []
-
-        for dayOffset in (0..<7).reversed() {
-            guard let dayStart = calendar.date(byAdding: .day, value: -dayOffset, to: today) else { continue }
-            guard let dayEnd = calendar.date(byAdding: .day, value: 1, to: dayStart) else { continue }
-
-            let events = AnalyticsService.shared.eventsForDateRange(from: dayStart, to: dayEnd)
-
-            let focusSec = events
-                .filter { $0.type == .sessionCompleted || $0.type == .sessionReset }
-                .compactMap(\.durationSeconds)
-                .reduce(0, +)
-
-            let sessions = events.filter { $0.type == .sessionCompleted }.count
-
-            let completed = events.filter { $0.type == .breakCompleted }.count
-            let skipped = events.filter { $0.type == .breakSkipped }.count
-            let totalBreaks = completed + skipped
-            let compliance = totalBreaks > 0 ? Double(completed) / Double(totalBreaks) : 1.0
-
-            let weekday = calendar.component(.weekday, from: dayStart)
-            let isWeekend = weekday == 1 || weekday == 7  // Sunday=1, Saturday=7
-
-            stats.append(DailyStats(
-                date: dayStart,
-                focusSeconds: focusSec,
-                sessionsCompleted: sessions,
-                breakCompliance: compliance,
-                totalBreaks: totalBreaks,
-                isWeekend: isWeekend
-            ))
+    private func row(_ day: Day) -> some View {
+        let stats = day.stats
+        let peak = max(1, days.map { $0.stats.focusTimeSeconds }.max() ?? 0)
+        return HStack {
+            Text(day.id, format: .dateTime.weekday(.abbreviated).month(.abbreviated).day())
+                .frame(width: 106, alignment: .leading)
+            if stats.hasRecords {
+                Text(stats.focusTimeFormatted).frame(width: 65, alignment: .leading)
+                GeometryReader { proxy in
+                    Capsule().fill(Color.accentColor.opacity(0.12))
+                    Capsule().fill(Color.accentColor)
+                        .frame(width: proxy.size.width * CGFloat(stats.focusTimeSeconds) / CGFloat(peak))
+                }.frame(height: 6).accessibilityHidden(true)
+                Text(stats.result).frame(width: 140, alignment: .leading)
+                Text("\(stats.snoozeTaps)").frame(width: 82, alignment: .trailing)
+            } else {
+                Text("No records").foregroundStyle(.secondary)
+                Spacer()
+            }
+            Image(systemName: selection == day.id ? "chevron.down" : "chevron.right")
+                .font(.caption).frame(width: 12).opacity(stats.hasRecords ? 0.65 : 0)
         }
-
-        dailyStats = stats
-
-        // Calculate eye health from the week's events
-        let weekStart = calendar.date(byAdding: .day, value: -6, to: today)!
-        let weekEnd = calendar.date(byAdding: .day, value: 1, to: today)!
-        weekEvents = AnalyticsService.shared.eventsForDateRange(from: weekStart, to: weekEnd)
-        eyeHealthMetrics = EyeHealthCalculator.calculate(from: weekEvents)
-
-        // Prior week for declining-compliance detection
-        let twoWeeksAgo = calendar.date(byAdding: .day, value: -13, to: today)!
-        prevPeriodEvents = AnalyticsService.shared.eventsForDateRange(from: twoWeeksAgo, to: weekStart)
-    }
-
-    // MARK: - Helpers
-
-    private func formatDuration(_ seconds: Int) -> String {
-        let hours = seconds / 3600
-        let minutes = (seconds % 3600) / 60
-        if hours > 0 {
-            return "\(hours)h \(minutes)m"
-        }
-        return "\(minutes)m"
+        .monospacedDigit().frame(minHeight: 39).contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
     }
 }

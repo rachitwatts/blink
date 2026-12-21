@@ -36,13 +36,13 @@ final class DashboardWindowController {
     // MARK: - Public API
 
     /// Show the dashboard window, or bring it to front if already open
-    func showDashboard(tab: DashboardTab? = nil) {
+    func showDashboard(tab: DashboardTab? = nil, weekEndingBefore: Date? = nil) {
         let targetTab = tab ?? .today
 
         // If window exists, bring to front (reuse even if closed)
         if let existingWindow = window {
             if tab != nil {
-                updateTab(targetTab)
+                updateTab(targetTab, weekEndingBefore: weekEndingBefore)
             }
             existingWindow.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
@@ -55,7 +55,7 @@ final class DashboardWindowController {
         }
 
         // Create new window
-        let dashboardView = DashboardView(initialTab: targetTab)
+        let dashboardView = DashboardView(initialTab: targetTab, weekEndingBefore: weekEndingBefore)
             .modelContainer(container)
         let hostingController = NSHostingController(rootView: dashboardView)
 
@@ -76,9 +76,9 @@ final class DashboardWindowController {
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    private func updateTab(_ tab: DashboardTab) {
+    private func updateTab(_ tab: DashboardTab, weekEndingBefore: Date?) {
         guard let window, let container = modelContainer else { return }
-        let dashboardView = DashboardView(initialTab: tab).modelContainer(container)
+        let dashboardView = DashboardView(initialTab: tab, weekEndingBefore: weekEndingBefore).modelContainer(container)
         window.contentViewController = NSHostingController(rootView: dashboardView)
     }
 }

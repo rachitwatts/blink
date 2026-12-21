@@ -44,10 +44,10 @@ final class EyeHealthCalculatorTests: XCTestCase {
         XCTAssertEqual(m.breaksSkipped, 1)
     }
 
-    func testInCallNudgeCountsAsEffectiveCompletion() {
-        // 2 completed + 2 in-call nudges vs 0 skipped → full compliance.
-        let m = EyeHealthCalculator.calculate(from: events(started: 4, completed: 2, inCallNudges: 2))
-        XCTAssertEqual(m.breakCompliance, 1.0, accuracy: 0.0001)
+    func testInCallReminderDoesNotCountAsCompletion() {
+        let m = EyeHealthCalculator.calculate(from: events(started: 1, skipped: 1, inCallNudges: 2))
+        XCTAssertEqual(m.breakCompliance, 0)
+        XCTAssertEqual(m.breaksCompleted, 0)
     }
 
     func testSnoozeRateIsCappedAtOne() {

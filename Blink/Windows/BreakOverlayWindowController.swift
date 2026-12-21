@@ -140,7 +140,27 @@ final class BreakOverlayWindowController {
     }
 
     /// Hide all overlay windows
+    private var pendingEscape: Task<Void, Never>?
+
+    @MainActor func escapePressed() {
+        guard AppState.shared.isOverlayVisible, AppState.shared.breakPhase == .fullscreen else { return }
+        if let pendingEscape {
+            pendingEscape.cancel()
+            self.pendingEscape = nil
+            TimerEngine.shared.skipBreak()
+        } else {
+            pendingEscape = Task { @MainActor in
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+                pendingEscape = nil
+                guard AppState.shared.isOverlayVisible else { return }
+                TimerEngine.shared.snoozeBreak()
+            }
+        }
+    }
+
     func hideOverlay(animated: Bool = true) {
+        pendingEscape?.cancel()
+        pendingEscape = nil
         print("[OverlayController] Hiding overlay")
 
         let allWindows = windows + dimWindows + [floatingWindow].compactMap { $0 }
@@ -262,14 +282,11 @@ final class BreakOverlayWindowController {
 
         let frame = Self.floatingFrame(in: primaryScreen.visibleFrame, size: size)
 
-        let window = KeyableWindow(
-            contentRect: frame,
-            styleMask: [.borderless],
-            backing: .buffered,
-            defer: false,
-            screen: primaryScreen
-        )
-
+        // A nonactivating panel lets the editor keep its key window, even
+        // when a user clicks a break button. Keyboard actions live in the menu.
+        let window = ReminderPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
+                                   backing: .buffered, defer: false, screen: primaryScreen)
+        window.hidesOnDeactivate = false
         window.level = .floating
         window.collectionBehavior = [.canJoinAllSpaces, .stationary]
         window.isOpaque = false
@@ -277,7 +294,7 @@ final class BreakOverlayWindowController {
         window.hasShadow = true
 
         let floatingView = GentleBreakFloatingView()
-        let hostingView = KeyableHostingView(rootView: floatingView)
+        let hostingView = ReminderHostingView(rootView: floatingView)
         window.contentView = hostingView
 
         if let contentView = window.contentView {
@@ -287,10 +304,6 @@ final class BreakOverlayWindowController {
 
         window.setFrame(frame, display: true)
         showWindow(window)
-        window.makeKey()
-        keyWindow = window
-
-        NSApp.activate(ignoringOtherApps: true)
         floatingWindow = window
     }
 
@@ -332,8 +345,9 @@ final class BreakOverlayWindowController {
         Task { @MainActor in
             phaseObserver = AppState.shared.$breakPhase
                 .removeDuplicates()
+                .dropFirst()
                 .sink { [weak self] phase in
-                    guard let self, self.isGentleMode else { return }
+                    guard let self, self.isGentleMode, AppState.shared.isOverlayVisible else { return }
                     self.showGentleOverlay(phase: phase)
                 }
         }
@@ -396,6 +410,15 @@ final class BreakOverlayWindowController {
 
 // MARK: - KeyableWindow
 
+private final class ReminderHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+private final class ReminderPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
 final class KeyableWindow: NSWindow {
     override var canBecomeKey: Bool { true }
 }
@@ -408,7 +431,8 @@ final class KeyableHostingView<Content: View>: NSHostingView<Content> {
 
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 53 {
-            NotificationCenter.default.post(name: .breakOverlayEscPressed, object: nil)
+            guard !event.isARepeat, window?.isKeyWindow == true else { return }
+            BreakOverlayWindowController.shared.escapePressed()
         } else {
             super.keyDown(with: event)
         }

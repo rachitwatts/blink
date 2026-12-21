@@ -11,11 +11,13 @@ enum DashboardTab: String, CaseIterable {
 /// Main dashboard container with tab bar
 ///
 /// Provides navigation between Today, Week, Month, and All Time views.
-/// Only Today is implemented in Phase 2; other tabs show placeholders.
 struct DashboardView: View {
     @State private var selectedTab: DashboardTab
 
-    init(initialTab: DashboardTab = .today) {
+    @State private var weekEndingBefore: Date?
+
+    init(initialTab: DashboardTab = .today, weekEndingBefore: Date? = nil) {
+        _weekEndingBefore = State(initialValue: weekEndingBefore)
         _selectedTab = State(initialValue: initialTab)
     }
 
@@ -54,7 +56,10 @@ struct DashboardView: View {
             case .today:
                 TodayView()
             case .week:
-                WeekView()
+                if let end = weekEndingBefore, !Calendar.current.isDateInToday(end) {
+                    Button("Show latest week") { weekEndingBefore = nil }.padding(.top, 10)
+                }
+                WeekView(endingBefore: weekEndingBefore).id(weekEndingBefore)
             case .month:
                 MonthView()
             case .allTime:

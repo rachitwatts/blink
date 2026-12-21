@@ -5,6 +5,7 @@ import SwiftData
 enum EventType: String, Codable, CaseIterable {
     case sessionCompleted
     case sessionReset
+    case notificationRequested
     case breakStarted
     case breakCompleted
     case breakSkipped
