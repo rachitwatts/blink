@@ -1,5 +1,6 @@
 import Foundation
 import UserNotifications
+import Combine
 
 /// Production notifier - posts through `UNUserNotificationCenter`.
 struct SystemBreakNotifier: BreakNotifying {
@@ -18,9 +19,13 @@ struct SystemBreakNotifier: BreakNotifying {
                 trigger: nil
             )
             Task { @MainActor in
-                // History counts requests, not delivery. If sharing began during
-                // authorization, drop the prompt instead of interrupting the presenter.
-                guard allowDuringShare || !CallDetector.shared.isScreenSharing else { return }
+                // A call can start while macOS is asking for authorization.
+                // Keep the requested reminder pending until the interruption ends.
+                if !allowDuringShare && CallDetector.shared.isOnCall {
+                    for await context in CallDetector.shared.$callContext.values {
+                        if context == .none { break }
+                    }
+                }
                 try? await center.add(request)
             }
         }

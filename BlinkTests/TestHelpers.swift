@@ -8,7 +8,11 @@ class MockIdleTimeProvider: IdleTimeProvider {
 
 class MockCallDetector: CallDetectorProtocol {
     var callContext: CallContext = .none
-    var isOnCall: Bool { callContext == .onCall || callContext == .screenSharing }
+    var onRefresh: CallContext?
+    func refreshBeforeInterruption() {
+        if let onRefresh { callContext = onRefresh }
+    }
+    var isOnCall: Bool { callContext != .none }
     var isScreenSharing: Bool { callContext == .screenSharing }
 }
 

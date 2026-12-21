@@ -28,16 +28,16 @@ struct MenuBarView: View {
             }
             return "Paused until you resume"
         }
-        if state.breakDeferred { return "Break on hold · " + (state.breakDeferralReason ?? "Waiting") }
+        if state.breakDeferred { return "Break waiting · " + (state.breakDeferralReason ?? "Waiting") }
         switch state.timerState {
         case .workRunning, .workPaused:
-            if state.sharingScreen { return "Screen sharing · Automatic breaks on hold" }
+            if let reason = state.callContext.reason { return reason + " · Automatic breaks on hold" }
             if state.waitingForInput { return "Waiting for activity · Clock stopped" }
             let seconds = max(0, state.settings.workDurationSeconds - state.workElapsedSeconds)
             return "Next break in " + TimeFormatting.formatTime(seconds) + " · " + state.settings.breakStyle.displayName
         case .snoozeRunning:
             let end = Date().addingTimeInterval(Double(state.snoozeRemainingSeconds))
-            return state.sharingScreen ? "Snoozed · Waiting for screen sharing to end" :
+            return state.callContext.reason.map { "Snoozed · " + $0 } ??
                 "Snoozed until " + end.formatted(date: .omitted, time: .shortened)
         case .breakRunning:
             return "Break · " + state.displayTime + " left"
@@ -113,16 +113,19 @@ struct MenuBarSnapshot {
     let timerState: TimerState
     let pauseUntil: Date?
     let breakDeferred: Bool
+    let reason: String?
 
     init(_ state: AppState) {
         heading = MenuBarView.status(state)
         timerState = state.timerState
         pauseUntil = state.pauseUntil
         breakDeferred = state.breakDeferred
+        reason = state.breakDeferralReason ?? state.callContext.reason
     }
 
     func actionsChanged(_ state: AppState) -> Bool {
         timerState != state.timerState || pauseUntil != state.pauseUntil || breakDeferred != state.breakDeferred
+            || reason != (state.breakDeferralReason ?? state.callContext.reason)
     }
 }
 

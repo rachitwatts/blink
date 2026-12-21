@@ -28,7 +28,7 @@ struct IntegrationsSettingsSection: View {
                 Toggle("Detect active calls", isOn: $settings.callDetectionEnabled)
                     .toggleStyle(.switch)
 
-                Text("During audio or video calls, Blink shows a subtle \"look away\" reminder instead of the full break overlay. Screen sharing fully suppresses breaks until you stop sharing.")
+                Text("Blink waits for detected calls to end before showing your break. Screen sharing always holds automatic breaks. You can start one yourself from the menu bar.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

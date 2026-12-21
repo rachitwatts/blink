@@ -44,7 +44,7 @@ struct BlinkApp: App {
         CallDetector.shared.$callContext
             .removeDuplicates()
             .sink { context in
-                TimerEngine.shared.sharingChanged(context == .screenSharing)
+                TimerEngine.shared.contextChanged(context)
             }
             .store(in: &BlinkAppStorage.shared.cancellables)
         CallDetector.shared.start()
@@ -103,7 +103,7 @@ struct BlinkApp: App {
         AppState.shared.$isNudgeVisible
             .receive(on: DispatchQueue.main)
             .sink { isVisible in
-                if isVisible && AppState.shared.isNudgeVisible && !CallDetector.shared.isScreenSharing {
+                if isVisible && AppState.shared.isNudgeVisible && !CallDetector.shared.isOnCall {
                     NudgeWindowController.shared.show()
                 } else {
                     NudgeWindowController.shared.hide()

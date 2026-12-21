@@ -43,7 +43,7 @@ final class AppState: ObservableObject {
 
     @Published var pauseUntil: Date?
     @Published var waitingForInput = false
-    @Published var sharingScreen = false
+    @Published var callContext: CallContext = .none
 
     // MARK: - Nudge State
 
@@ -147,7 +147,7 @@ final class AppState: ObservableObject {
         isSettingsVisible = false
         pauseUntil = nil
         waitingForInput = false
-        sharingScreen = false
+        callContext = .none
         isNudgeVisible = false
         activeNudgeType = nil
         nudgesPausedForSession = false

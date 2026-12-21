@@ -63,73 +63,6 @@ final class TimerEngineDeliveryModeTests: BlinkTestCase {
         XCTAssertTrue(appState.isOverlayVisible)
     }
 
-    // MARK: - In-Call Nudge
-
-    func testInCallNudgeWhenOnCall() {
-        let appState = AppState.shared
-        mockIdle.idleTime = 0
-        mockCall.callContext = .onCall
-
-        Settings.shared.workDurationMinutes = 1
-        appState.workElapsedSeconds = 59
-
-        TimerEngine.shared.tick()
-
-        // Should NOT show full break overlay
-        XCTAssertFalse(appState.isOverlayVisible)
-        // Should NOT defer
-        XCTAssertFalse(appState.breakDeferred)
-        // Should reset work timer (nudge counts as break taken)
-        XCTAssertEqual(appState.workElapsedSeconds, 0)
-        // Should stay in workRunning (not breakRunning)
-        XCTAssertEqual(appState.timerState, .workRunning)
-    }
-
-    func testInCallNudgeRepeatsAtNormalInterval() {
-        let appState = AppState.shared
-        mockIdle.idleTime = 0
-        mockCall.callContext = .onCall
-
-        Settings.shared.workDurationMinutes = 1
-        appState.workElapsedSeconds = 59
-
-        // First nudge
-        TimerEngine.shared.tick()
-        XCTAssertEqual(appState.workElapsedSeconds, 0)
-
-        // Simulate another full work cycle during ongoing call
-        appState.workElapsedSeconds = 59
-        TimerEngine.shared.tick()
-
-        // Should nudge again (work timer reset again)
-        XCTAssertEqual(appState.workElapsedSeconds, 0)
-        XCTAssertEqual(appState.timerState, .workRunning)
-    }
-
-    // MARK: - Screen Share to Call Transition
-
-    func testScreenShareStopsButStillOnCall() {
-        let appState = AppState.shared
-        mockIdle.idleTime = 0
-        mockCall.callContext = .screenSharing
-
-        Settings.shared.workDurationMinutes = 1
-        appState.workElapsedSeconds = 59
-
-        // Defers during screen share
-        TimerEngine.shared.tick()
-        XCTAssertTrue(appState.breakDeferred)
-
-        // Stop screen sharing but still on call
-        mockCall.callContext = .onCall
-
-        // Should deliver as in-call nudge (not full break)
-        TimerEngine.shared.tick()
-        XCTAssertFalse(appState.breakDeferred)
-        XCTAssertFalse(appState.isOverlayVisible)
-        XCTAssertEqual(appState.workElapsedSeconds, 0)
-    }
-
     // MARK: - Calendar Early Shift
 
     func testEarlyBreakShiftWhenMeetingSoon() {
@@ -168,10 +101,10 @@ final class TimerEngineDeliveryModeTests: BlinkTestCase {
         XCTAssertFalse(appState.isOverlayVisible)
     }
 
-    func testEarlyBreakShiftShowsNudgeWhenOnCall() {
+    func testEarlyBreakShiftWaitsForCallToEnd() {
         let appState = AppState.shared
         mockIdle.idleTime = 0
-        mockCall.callContext = .onCall
+        mockCall.callContext = .onCall("Zoom")
 
         Settings.shared.calendarIntegrationEnabled = true
         Settings.shared.workDurationMinutes = 1
@@ -180,11 +113,14 @@ final class TimerEngineDeliveryModeTests: BlinkTestCase {
 
         TimerEngine.shared.tick()
 
-        // Should show in-call nudge, not full break
         XCTAssertFalse(appState.isOverlayVisible)
+        XCTAssertTrue(appState.breakDeferred)
+        XCTAssertEqual(appState.workElapsedSeconds, 56)
+        mockCall.callContext = .none
+        mockCalendar.mockNextEventWithin = nil
+        TimerEngine.shared.tick()
+        XCTAssertTrue(appState.isOverlayVisible)
         XCTAssertFalse(appState.breakDeferred)
-        XCTAssertEqual(appState.workElapsedSeconds, 0)
-        XCTAssertEqual(appState.timerState, .workRunning)
     }
 
     func testNoEarlyShiftWhenFarFromBreak() {
@@ -287,22 +223,17 @@ final class TimerEngineDeliveryModeTests: BlinkTestCase {
         mockIdle.idleTime = 0
         Settings.shared.callDetectionEnabled = false
 
-        // Even though mock says on call, detection is disabled
-        // CallDetector.poll() would set .none, but we're using a mock
-        // The TimerEngine checks callDetector state directly
-        // With mock set to onCall but feature disabled, let's verify
-        // that the mock still reports onCall (it doesn't check settings)
-        mockCall.callContext = .onCall
-
+        var evidence = CallEvidence()
+        evidence.addAudio(bundleID: "us.zoom.xos", input: true, output: true)
+        let detector = CallDetector.shared
+        detector.update(sharing: false, enabled: Settings.shared.callDetectionEnabled, evidence: evidence)
+        TimerEngine.shared.setCallDetector(detector)
+        defer { TimerEngine.shared.setCallDetector(mockCall) }
         Settings.shared.workDurationMinutes = 1
         appState.workElapsedSeconds = 59
-
         TimerEngine.shared.tick()
-
-        // The mock doesn't respect callDetectionEnabled — that's CallDetector.poll()'s job
-        // With mock injected, the timer engine trusts the detector's state
-        // This is by design: the real CallDetector handles the settings check
-        XCTAssertEqual(appState.workElapsedSeconds, 0)
+        XCTAssertTrue(appState.isOverlayVisible)
+        XCTAssertFalse(appState.breakDeferred)
     }
 
     // MARK: - Settings Defaults
@@ -343,7 +274,7 @@ final class PresentationAndPauseTests: BlinkTestCase {
         let activeBreak = MenuBarSnapshot(state)
         engine.tick()
         XCTAssertFalse(activeBreak.actionsChanged(state))
-        engine.sharingChanged(true)
+        engine.contextChanged(.screenSharing)
         XCTAssertTrue(activeBreak.actionsChanged(state))
     }
 
@@ -433,15 +364,142 @@ final class PresentationAndPauseTests: BlinkTestCase {
         XCTAssertEqual(count(.breakDeferralEnded), 1)
     }
 
+    func testCallBeginningBetweenPollsHoldsTheDueBreak() {
+        mockCall.onRefresh = .onCall("Zoom")
+        due()
+        XCTAssertTrue(state.breakDeferred)
+        XCTAssertFalse(state.isOverlayVisible)
+        XCTAssertEqual(count(.sessionCompleted), 0)
+    }
+
+    func testLastSecondCallPreventsFullscreenAndLock() {
+        Settings.shared.lockScreenAfterBreak = true
+        due()
+        for _ in 0..<19 { engine.tick() }
+        mockCall.onRefresh = .onCall("Zoom")
+        engine.tick()
+        XCTAssertTrue(state.breakDeferred)
+        XCTAssertEqual(state.breakPhase, .dimmed)
+        XCTAssertFalse(state.isOverlayVisible)
+        mockCall.onRefresh = nil
+        mockCall.callContext = .none
+        engine.tick()
+        state.breakRemainingSeconds = 0
+        mockIdle.idleTime = 120
+        mockCall.onRefresh = .screenSharing
+        engine.tick()
+        XCTAssertTrue(state.breakDeferred)
+        XCTAssertEqual(mockScreenLock.lockCount, 0)
+        XCTAssertEqual(count(.breakCompleted), 0)
+    }
+
+    func testCallKeepsOneDueBreakAndShowsWhyUntilItStarts() {
+        Settings.shared.workDurationMinutes = 25
+        mockCall.callContext = .onCall("Zoom")
+        engine.tick()
+        XCTAssertTrue(MenuBarView.status(state).contains("Zoom"))
+        due()
+        let menu = MenuBarSnapshot(state)
+        for _ in 0..<100 { engine.tick() }
+        XCTAssertTrue(state.breakDeferred)
+        XCTAssertFalse(menu.actionsChanged(state))
+        XCTAssertEqual(state.workElapsedSeconds, 1500)
+        XCTAssertEqual(MenuBarView.status(state), "Break waiting · Zoom call detected")
+        XCTAssertEqual(BlinkActions.execute(.status).message, MenuBarView.status(state))
+        XCTAssertFalse(state.isOverlayVisible)
+        XCTAssertEqual(count(.sessionCompleted), 0)
+        XCTAssertEqual(count(.breakStarted), 0)
+        XCTAssertEqual(count(.breakDeferred), 1)
+        XCTAssertEqual(count(.inCallNudgeShown), 0)
+        mockCall.callContext = .none
+        engine.tick()
+        engine.tick()
+        XCTAssertFalse(state.breakDeferred)
+        XCTAssertTrue(state.isOverlayVisible)
+        XCTAssertTrue(menu.actionsChanged(state))
+        XCTAssertEqual(count(.breakDeferralEnded), 1)
+        XCTAssertEqual(count(.sessionCompleted), 1)
+        XCTAssertEqual(count(.breakStarted), 1)
+    }
+
+    func testSharingAndCallCanAlternateWithoutDroppingOrRepeatingTheBreak() {
+        mockCall.callContext = .screenSharing
+        due()
+        for context in [CallContext.onCall("Teams"), .screenSharing, .onCall("Teams")] {
+            mockCall.callContext = context
+            engine.tick()
+            XCTAssertEqual(state.breakDeferralReason, context.reason)
+            XCTAssertFalse(state.isOverlayVisible)
+        }
+        mockIdle.idleTime = 620
+        mockCall.callContext = .none
+        engine.tick()
+        XCTAssertEqual(state.breakDeferralReason, "Waiting for activity")
+        XCTAssertFalse(state.isOverlayVisible)
+        mockIdle.idleTime = 0
+        engine.tick()
+        XCTAssertTrue(state.isOverlayVisible)
+        XCTAssertEqual(count(.breakDeferred), 1)
+        XCTAssertEqual(count(.breakStarted), 1)
+        XCTAssertEqual(count(.sessionCompleted), 1)
+    }
+
+    func testCallInterruptsVisibleBreakWithoutCountingDownOrLocking() {
+        Settings.shared.lockScreenAfterBreak = true
+        due()
+        let remaining = state.breakRemainingSeconds
+        mockCall.callContext = .onCall("FaceTime")
+        engine.contextChanged(mockCall.callContext)
+        XCTAssertFalse(state.isOverlayVisible)
+        for _ in 0...remaining { engine.tick() }
+        XCTAssertEqual(mockScreenLock.lockCount, 0)
+        XCTAssertEqual(state.breakRemainingSeconds, remaining)
+        mockCall.callContext = .none
+        engine.tick()
+        XCTAssertTrue(state.isOverlayVisible)
+        XCTAssertEqual(count(.breakStarted), 1)
+    }
+
+    func testManualCallOverrideDoesNotOverrideNewScreenShare() {
+        mockCall.callContext = .onCall("Zoom")
+        due()
+        engine.startBreakNow()
+        engine.tick()
+        XCTAssertTrue(state.isOverlayVisible)
+        mockCall.callContext = .screenSharing
+        engine.tick()
+        XCTAssertFalse(state.isOverlayVisible)
+        XCTAssertTrue(state.breakDeferred)
+    }
+
+    func testNotificationOnlyWaitsForCallEnd() {
+        Settings.shared.breakStyle = .notificationOnly
+        mockCall.callContext = .onCall("Google Meet")
+        due()
+        engine.tick()
+        XCTAssertEqual(mockNotifier.sendCount, 0)
+        mockCall.callContext = .none
+        engine.tick()
+        engine.tick()
+        XCTAssertEqual(mockNotifier.sendCount, 1)
+        XCTAssertFalse(mockNotifier.allowedDuringShare)
+        XCTAssertFalse(state.isOverlayVisible)
+    }
+
     func testHeldBreakClearsToCallWithoutSecondSession() {
         snoozeWhileSharing()
-        mockCall.callContext = .onCall
+        mockCall.callContext = .onCall("Zoom")
         engine.tick()
         engine.tick()
-        XCTAssertEqual(count(.inCallNudgeShown), 1)
-        XCTAssertEqual(count(.sessionCompleted), 1)
+        XCTAssertEqual(count(.inCallNudgeShown), 0)
+        XCTAssertTrue(state.breakDeferred)
         XCTAssertFalse(state.isOverlayVisible)
-        XCTAssertEqual(state.timerState, .workRunning)
+        mockCall.callContext = .none
+        engine.tick()
+        XCTAssertTrue(state.isOverlayVisible)
+        XCTAssertEqual(count(.sessionCompleted), 1)
+        XCTAssertEqual(count(.breakStarted), 1)
+        XCTAssertEqual(count(.snoozeExpired), 1)
     }
 
     func testShareWhileDimmedFreezesBeforeFullscreenAndNeverLocks() {
@@ -450,7 +508,7 @@ final class PresentationAndPauseTests: BlinkTestCase {
         for _ in 0..<19 { engine.tick() }
         XCTAssertEqual(state.breakPhase, .dimmed)
         mockCall.callContext = .screenSharing
-        engine.sharingChanged(true)
+        engine.contextChanged(.screenSharing)
         XCTAssertFalse(state.isOverlayVisible)
         mockIdle.idleTime = 310
         for _ in 0..<310 { engine.tick() }
@@ -461,8 +519,9 @@ final class PresentationAndPauseTests: BlinkTestCase {
         XCTAssertFalse(state.isOverlayVisible)
         mockIdle.idleTime = 0
         engine.tick()
-        XCTAssertEqual(state.timerState, .workRunning)
-        XCTAssertFalse(state.isOverlayVisible)
+        XCTAssertEqual(state.timerState, .breakRunning)
+        XCTAssertTrue(state.isOverlayVisible)
+        XCTAssertEqual(state.breakElapsedSeconds, 19)
         XCTAssertEqual(count(.breakCompleted), 0)
         XCTAssertEqual(count(.breakSkipped), 0)
     }
