@@ -47,6 +47,23 @@ final class BreakOverlayWindowController {
 
     // MARK: - Public API
 
+    @MainActor
+    func observeVisibility() -> AnyCancellable {
+        // AppState publishes on the main actor, just before the property changes.
+        // Dismiss immediately, even when saving the skip to history is slow.
+        // Defer presentation until the new phase and visibility are readable.
+        AppState.shared.$isOverlayVisible.sink { [weak self] visible in
+            guard visible else {
+                self?.hideOverlay()
+                return
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard AppState.shared.isOverlayVisible else { return }
+                self?.showOverlay(initialPhase: AppState.shared.breakPhase)
+            }
+        }
+    }
+
     /// Show break overlay — dispatches to enforced or gentle based on current settings
     func showOverlay(initialPhase: BreakPhase = .floating) {
         guard !Self.suppressForTesting else { return }
@@ -269,6 +286,7 @@ final class BreakOverlayWindowController {
             window.isOpaque = false
             window.backgroundColor = NSColor.black.withAlphaComponent(opacity)
             window.hasShadow = false
+            window.animationBehavior = .none
             window.ignoresMouseEvents = true
 
             window.setFrame(screen.frame, display: true)
@@ -280,12 +298,20 @@ final class BreakOverlayWindowController {
     private func showFloatingWindow(size: NSSize) {
         guard let primaryScreen = NSScreen.main ?? NSScreen.screens.first else { return }
 
-        let frame = Self.floatingFrame(in: primaryScreen.visibleFrame, size: size)
+        let window = Self.makeReminderPanel(on: primaryScreen, size: size)
+        showWindow(window)
+        floatingWindow = window
+    }
+
+    // Build the actual hosted panel separately so tests can lay it out offscreen.
+    static func makeReminderPanel(on screen: NSScreen, size: NSSize) -> NSPanel {
+        let frame = floatingFrame(in: screen.visibleFrame, size: size)
 
         // A nonactivating panel lets the editor keep its key window, even
         // when a user clicks a break button. Keyboard actions live in the menu.
         let window = ReminderPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
-                                   backing: .buffered, defer: false, screen: primaryScreen)
+                                   backing: .buffered, defer: false, screen: screen)
+        window.animationBehavior = .none
         window.hidesOnDeactivate = false
         window.level = .floating
         window.collectionBehavior = [.canJoinAllSpaces, .stationary]
@@ -295,16 +321,14 @@ final class BreakOverlayWindowController {
 
         let floatingView = GentleBreakFloatingView()
         let hostingView = ReminderHostingView(rootView: floatingView)
+        // AppKit owns both panel frames. SwiftUI's minimum height measures
+        // the instruction at its narrowest width, sometimes over 1,000 pt.
+        hostingView.sizingOptions = []
         window.contentView = hostingView
 
-        if let contentView = window.contentView {
-            hostingView.frame = contentView.bounds
-            hostingView.autoresizingMask = [.width, .height]
-        }
-
+        hostingView.autoresizingMask = [.width, .height]
         window.setFrame(frame, display: true)
-        showWindow(window)
-        floatingWindow = window
+        return window
     }
 
     private func animateDimOpacity(to opacity: CGFloat) {
