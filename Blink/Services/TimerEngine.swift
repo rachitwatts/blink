@@ -408,19 +408,21 @@ final class TimerEngine: ObservableObject {
             appState.isOverlayVisible = false
             return
         }
+        // Remove the panel before any synchronous history writes.
+        appState.isOverlayVisible = false
+        let remaining = appState.breakRemainingSeconds
         clearHold()
         manualContext = nil
         print("[TimerEngine] Skipping break, starting new session")
-        AnalyticsService.shared.recordBreakSkipped(remainingSeconds: appState.breakRemainingSeconds)
         // Reset nudge timer for new session
         nudgeScheduler.resetTimer()
         appState.workElapsedSeconds = 0
         appState.activeBreakExercise = nil
         appState.breakElapsedSeconds = 0
-        appState.isOverlayVisible = false
         appState.breakPhase = .floating
         appState.timerState = .workRunning
         shouldResetOnNextActivity = false
+        AnalyticsService.shared.recordBreakSkipped(remainingSeconds: remaining)
 
         // Switch to active polling for new work session
         scheduleTimer(interval: activePollingInterval)

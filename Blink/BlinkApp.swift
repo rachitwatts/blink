@@ -83,20 +83,7 @@ struct BlinkApp: App {
         // Sync launch at login with settings
         LaunchAtLoginManager.shared.syncWithSettings()
 
-        // Setup overlay observer
-        AppState.shared.$isOverlayVisible
-            .receive(on: DispatchQueue.main)
-            .sink { isVisible in
-                guard isVisible == AppState.shared.isOverlayVisible else { return }
-                if isVisible {
-                    let phase = AppState.shared.breakPhase
-                    print("[BlinkApp] Showing overlay (phase: \(phase))")
-                    BreakOverlayWindowController.shared.showOverlay(initialPhase: phase)
-                } else {
-                    print("[BlinkApp] Hiding overlay")
-                    BreakOverlayWindowController.shared.hideOverlay()
-                }
-            }
+        BreakOverlayWindowController.shared.observeVisibility()
             .store(in: &BlinkAppStorage.shared.cancellables)
 
         // Observe nudge visibility changes

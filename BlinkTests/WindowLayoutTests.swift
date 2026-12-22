@@ -1,5 +1,6 @@
 import XCTest
 import AppKit
+import Combine
 @testable import Blink
 
 /// Tests for the pure overlay window-layout decision.
@@ -138,5 +139,55 @@ final class WindowLayoutTests: XCTestCase {
             size: CGSize(width: 400, height: 300))
         XCTAssertEqual(frame.origin.x, (100 + 1300) - 400 - 20)
         XCTAssertEqual(frame.origin.y, 50 + 20)
+    }
+}
+
+/// Exercise the AppKit/SwiftUI boundary without ordering a window on screen.
+final class ReminderPanelTests: BlinkTestCase {
+    typealias Controller = BreakOverlayWindowController
+
+    func testHostedReminderFitsShortAndLongInstructionsInBothPhases() throws {
+        _ = NSApplication.shared
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
+        let state = AppState.shared
+        Settings.shared.breakContentMode = .guided
+        let longest = try XCTUnwrap(BreakExercise.allCases.max { $0.instruction.count < $1.instruction.count })
+        for exercise in [BreakExercise.shoulderShrugs, longest] {
+            state.activeBreakExercise = exercise
+            state.breakRemainingSeconds = 292
+            let panel = Controller.makeReminderPanel(on: screen, size: Controller.LayoutConstants.floatingSize)
+            for size in [Controller.LayoutConstants.floatingSize, Controller.LayoutConstants.dimmedFloatingSize] {
+                let frame = Controller.floatingFrame(in: screen.visibleFrame, size: size)
+                panel.setFrame(frame, display: false)
+                let content = try XCTUnwrap(panel.contentView)
+                content.layoutSubtreeIfNeeded()
+                XCTAssertLessThanOrEqual(panel.contentMinSize.height, size.height)
+                XCTAssertEqual(panel.frame, frame)
+                XCTAssertEqual(content.bounds.size, size)
+                XCTAssertFalse(panel.isVisible)
+                XCTAssertFalse(panel.canBecomeKey)
+                XCTAssertFalse(panel.canBecomeMain)
+                XCTAssertTrue(content.acceptsFirstMouse(for: nil))
+            }
+        }
+    }
+
+    func testSkipDismissesBeforeRecordingAndOnlyRecordsOnce() {
+        let state = AppState.shared
+        Settings.shared.breakStyle = .gentle
+        state.workElapsedSeconds = Settings.shared.workDurationSeconds - 1
+        TimerEngine.shared.tick()
+        XCTAssertTrue(state.isOverlayVisible)
+        var visibleWhenRecorded: Bool?
+        let observation = AnalyticsService.shared.$revision.dropFirst().sink { _ in
+            visibleWhenRecorded = state.isOverlayVisible
+        }
+        TimerEngine.shared.skipBreak()
+        observation.cancel()
+        XCTAssertEqual(visibleWhenRecorded, false)
+        XCTAssertEqual(state.timerState, .workRunning)
+        XCTAssertFalse(state.isOverlayVisible)
+        TimerEngine.shared.skipBreak()
+        XCTAssertEqual(AnalyticsService.shared.allEvents().filter { $0.type == .breakSkipped }.count, 1)
     }
 }
